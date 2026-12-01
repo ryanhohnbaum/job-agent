@@ -336,6 +336,13 @@ def classify(subject: str, body: str, sender: str = "") -> Classification:
         "wish you the best in your job search",
         "wish you success in your job search",
         "we are unable to offer you the position",
+        "don't see a solid fit",
+        "do not see a solid fit",
+        "not see a solid fit",
+        "not a solid fit at this time",
+        "not a good fit at this time",
+        "not a strong fit at this time",
+        "opportunity didn't work out",
     )
     hit = contains_any(text_n, rejection_phrases)
     if hit:
