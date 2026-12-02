@@ -40,7 +40,7 @@ If a draft conflicts with the master, the master wins.
 
 ## Procedure
 
-1. **Baseline.** `resume check "<master>"` and note the page count. The tailored resume must match it.
+1. **Baseline.** `resume check "<master>"` and note the page count as a fact about that file only. The tailored resume's length target comes from `preferences.resume_target_pages` (default 2) and `resume_max_pages` (default 3) in `Config/profile.yaml`, not from the master.
 2. **Read the master structure.** `resume dump "<master>"` lists every paragraph with an index. Indices refer to this master.
 3. **Analyze the posting.** Identify the 5 to 8 things it cares about most and map each to real evidence in the master. Identify unsupported requirements (gaps).
 4. **Write an edits file** (JSON) in a temp folder:
@@ -62,8 +62,8 @@ If a draft conflicts with the master, the master wins.
    - Employer lines use a tab before the right-aligned dates. Do not touch those paragraphs.
    - Do not edit section headings.
 5. **Apply.** `resume apply "<master>" edits.json "<workspace>/Templates/YYYYMMDD_Company_Role.docx"`. Filename rules: date, company, and role only; underscores instead of spaces; no punctuation; never the word "Resume". It never overwrites the master.
-6. **Verify.** `resume check "<tailored docx>" --pages <master page count> --text --outdir "<temp>"`.
-   - Page count must equal the master's. If it overflows, shorten or drop the least relevant bullet or tighten wording. If it has a lot of blank space after cutting, that is fine for a one-page resume; do not pad.
+6. **Verify.** `resume check "<tailored docx>" --text --outdir "<temp>"` (add `--target-pages N --max-pages M` to override `preferences` in `Config/profile.yaml`).
+   - The check prints a verdict: `ok`, `over-target` (exit code 2), or `over-max` (a hard failure, exit code 1). If it is over target, shorten or drop the least relevant bullet or tighten wording until it fits the target. Do not pad a short resume.
    - Read the rendered PDF pages yourself and inspect for clipping, broken bullets, orphan headings, awkward wraps, and crowding.
    - The extracted text must read cleanly in order (this is what applicant tracking systems see).
 7. **Truth audit.** Compare the tailored docx to the master, line by line, and confirm: employers, titles, dates, education, certifications, and all numbers are identical; every claim traces to the master or `extra_facts.md`; nothing on the avoid list is implied. Fix anything that fails and re-run `check`.

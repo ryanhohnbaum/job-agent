@@ -58,6 +58,13 @@ def main(argv=None) -> None:
             shutil.copy2(PLUGIN_ROOT / "templates" / f"{name}.template", dest)
             print(f"CREATED config: {dest}")
 
+    extra = root / "Config" / "extra_facts.md"
+    if extra.exists():
+        print(f"KEPT existing config: {extra}")
+    else:
+        shutil.copy2(PLUGIN_ROOT / "templates" / "extra_facts.md.template", extra)
+        print(f"CREATED config: {extra}")
+
     ignore = root / ".gitignore"
     if not ignore.exists():
         ignore.write_text("# Personal job-search data. Never commit this workspace.\n*\n", encoding="utf-8")

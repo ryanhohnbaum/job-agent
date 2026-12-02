@@ -26,3 +26,8 @@ positioning:
 # Optional. Used only by the Gmail skill.
 gmail:
   extra_addresses: []             # other addresses you send job email from
+
+# How tailored output behaves. Safe to leave as is.
+preferences:
+  resume_target_pages: 2          # desired length of a tailored resume (independent of your master's length)
+  resume_max_pages: 3             # hard limit; a longer resume fails the check

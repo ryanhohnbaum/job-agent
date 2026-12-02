@@ -248,6 +248,19 @@ def fonts_used(docx: Path) -> set[str]:
     return names
 
 
+def _page_targets(args) -> tuple[int, int]:
+    """Tailored-resume page target and maximum: CLI flags, then profile.yaml preferences, then 2 and 3."""
+    prefs: dict = {}
+    try:
+        from common import load_profile
+        prefs = (load_profile().get("preferences") or {})
+    except Exception:
+        pass  # no workspace or profile found; fall back to defaults
+    target = args.target_pages or int(prefs.get("resume_target_pages") or 2)
+    max_pages = args.max_pages or int(prefs.get("resume_max_pages") or 3)
+    return target, max(max_pages, target)
+
+
 def cmd_check(args) -> None:
     from pypdf import PdfReader
 
@@ -258,21 +271,37 @@ def cmd_check(args) -> None:
     pages = len(reader.pages)
     fonts = fonts_used(docx)
     problems = []
+    target, max_pages = _page_targets(args)
     if args.pages and pages != args.pages:
-        problems.append(f"page count is {pages}, expected {args.pages}")
+        problems.append(f"page count is {pages}, expected exactly {args.pages}")
+    verdict = "ok"
+    if not args.pages:
+        if pages > max_pages:
+            verdict = "over-max"
+            problems.append(f"page count is {pages}, over the maximum of {max_pages}")
+        elif pages > target:
+            verdict = "over-target"
     if fonts - {FONT}:
         problems.append(f"non-{FONT} fonts: {sorted(fonts - {FONT})}")
     if re.search(r"resume", docx.stem, re.I):
         problems.append("filename contains 'resume'")
     print(f"PDF: {pdf}\nPages: {pages}\nFonts: {sorted(fonts)}")
+    if not args.pages:
+        print(f"Page verdict: {verdict} (target {target}, max {max_pages})")
     last = reader.pages[-1].extract_text() or ""
     print(f"Last page text lines: {len([l for l in last.splitlines() if l.strip()])}")
     if args.text:
         for i, page in enumerate(reader.pages, 1):
             print(f"\n--- page {i} (extracted) ---\n{page.extract_text()}")
-    print("RESULT: " + ("OK" if not problems else "PROBLEMS: " + "; ".join(problems)))
+    if problems:
+        print("RESULT: PROBLEMS: " + "; ".join(problems))
+    elif verdict == "over-target":
+        print(f"RESULT: OVER-TARGET: {pages} pages; tighten to {target} if the content allows.")
+    else:
+        print("RESULT: OK")
     print("NOTE: LibreOffice substitutes Carlito for Calibri if Calibri is missing; metrics match, so page count is reliable.")
-    sys.exit(1 if problems else 0)
+    # Exit codes: 0 ok, 2 over-target (soft), 1 any hard problem (including over-max).
+    sys.exit(1 if problems else (2 if verdict == "over-target" else 0))
 
 
 def main(argv=None) -> None:
@@ -298,7 +327,12 @@ def main(argv=None) -> None:
 
     p = sub.add_parser("check")
     p.add_argument("docx")
-    p.add_argument("--pages", type=int, default=0, help="Expected page count (0 = just report). Use the master resume page count.")
+    p.add_argument("--target-pages", type=int, default=0,
+                   help="Desired tailored length (default: profile preferences.resume_target_pages, else 2).")
+    p.add_argument("--max-pages", type=int, default=0,
+                   help="Hard limit (default: profile preferences.resume_max_pages, else 3).")
+    p.add_argument("--pages", type=int, default=0,
+                   help="Legacy: require exactly this many pages (0 = use target/max verdict). Not the master's page count.")
     p.add_argument("--outdir", help="Where to write the rendered PDF (default: temp dir).")
     p.add_argument("--text", action="store_true", help="Print extracted plain text (ATS check).")
     p.set_defaults(func=cmd_check)
