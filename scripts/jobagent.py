@@ -3,8 +3,9 @@
 
   python jobagent.py doctor
   python jobagent.py init --root ~/JobAgent
-  python jobagent.py tracker <check-duplicate|create|mark-applied|set-status|queue|log-search> ...
+  python jobagent.py tracker <check-duplicate|create|mark-applied|move-applied|refresh-launchers|set-status|queue|log-search> ...
   python jobagent.py resume <build|dump|apply|check> ...
+  python jobagent.py cover-letter <build|check> ...
   python jobagent.py capture-posting <url> <out.pdf>
   python jobagent.py gmail-auth | gmail-scan [--days 14] [--dry-run]
 
@@ -25,6 +26,7 @@ ROUTES = {
     "init": ("init_workspace", "main"),
     "tracker": ("tracker", "main"),
     "resume": ("resume", "main"),
+    "cover-letter": ("cover_letter", "main"),
     "capture-posting": ("capture_posting", "main"),
     "gmail-auth": ("gmail_auth", "main"),
     "gmail-scan": ("gmail_archive", "main"),

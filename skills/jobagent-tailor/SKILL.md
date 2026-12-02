@@ -69,6 +69,15 @@ If a draft conflicts with the master, the master wins.
 7. **Truth audit.** Compare the tailored docx to the master, line by line, and confirm: employers, titles, dates, education, certifications, and all numbers are identical; every claim traces to the master or `extra_facts.md`; nothing on the avoid list is implied. Fix anything that fails and re-run `check`.
 8. **Report.** Give the path, page count, what emphasis changed and why (three bullets), and the gaps between the posting and the resume. Be direct about gaps.
 
+## Cover letter
+
+Every application gets a one-page `Cover_Letter.docx` unless `preferences.always_create_cover_letter` is `false`. The formatting is enforced by code, so do not hand-format or pad it.
+
+1. Write a spec JSON in a temp folder. Fields: `sender` (name, location, phone, email, linkedin, from `Config/profile.yaml`), `addressee` (lines, for example "Hiring Team" and the company), `title` (exact), `req_id` (if known), `evidence` (1 or 2 paragraphs), `gaps`, `closing`. Optional: `date`, `salutation`, `signoff`.
+2. `evidence` paragraphs tie specific, real accomplishments from the master (or `extra_facts.md`) to what this posting asks for. Every claim must trace to the master, exactly as in the truth audit.
+3. `gaps` is one short, honest paragraph naming the real gaps between the posting and the resume (reported in the tailor report) and what the user brings instead. Only set `"no_material_gaps": true` if there truly are none.
+4. `cover-letter build spec.json --out-dir "<application folder>"` (or `--out` before the folder exists). It writes `Cover_Letter.docx` and **fails** unless it renders to exactly one page with no blank paragraphs. If it fails for length, shorten the text; never add spacer paragraphs.
+
 ## When there is no master yet
 
 Invoke `jobagent-setup`.

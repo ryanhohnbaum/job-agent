@@ -21,6 +21,8 @@ python "${CLAUDE_PLUGIN_ROOT}/scripts/jobagent.py" tracker <command>
 | Is this role new | `check-duplicate --company C --role R [--reqid ID]` |
 | Add a role | `create ...` (normally done by `jobagent-search`) |
 | User submitted an application | `mark-applied --application-id APP-... --confirmed-submitted [--date YYYY-MM-DD]` |
+| Move already-Applied folders into `Applied/` | `move-applied [--application-id APP-...]` |
+| Rewrite the double-click launchers (after a plugin update) | `refresh-launchers [--all] [--create-missing]` |
 | Any other status change | `set-status --application-id APP-... --status <Status> [--note "..."]` |
 | Record a search run | `log-search --source "..." --reviewed N --qualified N --started N` |
 
@@ -32,9 +34,15 @@ Mark an application Applied **only after the user tells you they successfully su
 
 `mark-applied` refuses to run without `--confirmed-submitted`. Passing that flag asserts that the user confirmed submission in this conversation.
 
+## Applied folders and the double-click launcher
+
+When an application is marked Applied, its folder moves from `Applications/<year>/` into `Applications/<year>/Applied/` and the tracker row's `Application Folder` is updated in the same verified write. That keeps the main listing to what is still outstanding. A missing folder or an already-moved one is skipped without error. If the folder cannot be moved (for example it is open in another program), the row is still marked Applied and the output says how to retry with `move-applied`. Turn it off with `preferences.move_folder_on_applied: false` or `--no-move-folder`.
+
+Each new application folder also gets a launcher the user can double-click after submitting: `Mark_Applied.cmd` on Windows, `Mark Applied.command` on macOS, `Mark_Applied.sh` on Linux. It asks "Mark <Company> - <Role> as Applied?", waits for Enter, asks for an optional date, and then runs `mark-applied --confirmed-submitted`. That prompt is the user's confirmation, so it works only in an interactive terminal. **Never run, script, or pipe input into a launcher yourself.** It exists so the user can confirm without coming back to chat.
+
 ## Showing the queue
 
-Run `queue`, then present it as a short list sorted by fit score: company, title, fit, location and work model, the apply link, and the folder path. Flag any role whose posting is more than about two weeks old as "may have closed; check the link first". Offer to skip or hold anything the user is not interested in.
+Run `queue`, then present it as a short list sorted by fit score: company, title, fit, location and work model, the apply link, and the folder path. Flag any role the queue marks `Cover letter: MISSING`. Flag any role whose posting is more than about two weeks old as "may have closed; check the link first". Offer to skip or hold anything the user is not interested in.
 
 ## Identifying the right row
 

@@ -9,7 +9,8 @@ A job-search assistant that runs inside [Claude Code](https://claude.com/claude-
 - **Setup interview** that captures your target roles, location, pay, and deal-breakers
 - **Daily search** that checks employer career pages, screens out duplicates, and scores each role against your criteria
 - **Tailored resume per role** that reorders and re-emphasizes what is already true about you, and never invents anything
-- **Application folders** with the tailored resume, the apply link, and a saved copy of the posting
+- **One-page cover letter per role**, checked in code for length and formatting, with an honest note on real gaps
+- **Application folders** with the tailored resume, cover letter, the apply link, and a saved copy of the posting. Folders move into `Applied/` once you mark them submitted, and each has a double-click "Mark Applied" file
 - **Tracker spreadsheet** (`Job_Search_Log.xlsx`) with status for every application
 - **Optional Gmail add-on** that saves recruiter and confirmation emails to the right folder
 

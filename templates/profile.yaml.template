@@ -31,3 +31,6 @@ gmail:
 preferences:
   resume_target_pages: 2          # desired length of a tailored resume (independent of your master's length)
   resume_max_pages: 3             # hard limit; a longer resume fails the check
+  always_create_cover_letter: true   # every application gets a one-page Cover_Letter.docx
+  move_folder_on_applied: true    # marking Applied moves the folder into Applications/<year>/Applied/
+  mark_applied_command_file: true # put a double-click "Mark Applied" file in each application folder
