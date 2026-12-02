@@ -1,4 +1,5 @@
-"""Application tracker commands: check-duplicate, create, mark-applied, set-status, queue, log-search.
+"""Application tracker commands: check-duplicate, create, mark-applied, move-applied, refresh-launchers,
+set-status, queue, log-search.
 
 All workbook writes: refuse if the file is open in Excel, back up first, write by header name,
 save to a temp file, verify, then atomically replace.
@@ -15,11 +16,24 @@ from pathlib import Path
 from openpyxl import load_workbook
 
 from common import (
-    clean_name, first_blank_row, headers, iter_value_rows, jobagent_root, normalized,
+    clean_name, first_blank_row, headers, iter_value_rows, jobagent_root, load_profile, normalized,
     require_workbook_writable, row_value, save_workbook_verified, verify_application_values,
     workbook_path,
 )
+from launchers import existing_launcher, launcher_name, write_launcher
 from schema import ACTIONABLE, APPLICATION_HEADERS, SEARCH_ACTIVITY_HEADERS, STATUSES
+
+
+def preference(name: str, default: bool = True) -> bool:
+    """A boolean from profile.yaml `preferences:`; `default` when the key or the profile is missing."""
+    try:
+        value = (load_profile().get("preferences") or {}).get(name, default)
+    except Exception:
+        return default
+    return default if value is None else bool(value)
+
+
+COVER_LETTER = "Cover_Letter.docx"
 
 
 # ---------------------------------------------------------------- duplicates
@@ -129,6 +143,12 @@ def cmd_create(args) -> None:
             if resume.resolve().parent != app_folder.resolve():
                 shutil.copy2(resume, app_folder / resume_name)
 
+        cover = Path(args.cover_letter).expanduser() if args.cover_letter else None
+        if cover and not cover.exists():
+            raise FileNotFoundError(cover)
+        if cover and cover.resolve() != (app_folder / COVER_LETTER).resolve():
+            shutil.copy2(cover, app_folder / COVER_LETTER)
+
         row = first_blank_row(ws, h["Application ID"])
         values = {
             "Application ID": app_id, "Date Found": found, "Date Applied": None,
@@ -143,6 +163,9 @@ def cmd_create(args) -> None:
         for name, value in values.items():
             ws.cell(row, h[name]).value = value
         write_apply_url(app_folder, args.url)
+        launcher = None
+        if preference("mark_applied_command_file"):
+            launcher = write_launcher(app_folder, app_id, jobagent_root())
         expected = {
             "Company": args.company, "Role": args.role, "Requisition ID": args.reqid,
             "Application Folder": str(app_folder), "Status": "Qualified",
@@ -157,16 +180,25 @@ def cmd_create(args) -> None:
             pass
         raise
 
-    result = {"application_id": app_id, "excel_row": row, "application_folder": str(app_folder), "backup": str(backup)}
+    cover_missing = preference("always_create_cover_letter") and not (app_folder / COVER_LETTER).exists()
+    result = {
+        "application_id": app_id, "excel_row": row, "application_folder": str(app_folder), "backup": str(backup),
+        "launcher": str(launcher) if launcher else None, "cover_letter_missing": cover_missing,
+    }
     if args.json:
         print(json.dumps(result))
     else:
         print(f"CREATED | {app_id} | row {row}\nFolder: {app_folder}\nBackup: {backup}")
+        if launcher:
+            print(f"Launcher: {launcher.name} (double-click after you submit to mark it Applied)")
+        if cover_missing:
+            print(f"WARNING: no {COVER_LETTER} in the folder, and preferences.always_create_cover_letter is on. "
+                  "Build one with `cover-letter build` before handing this to the user.")
 
 
 # ---------------------------------------------------------------- status changes
 
-def _update_row(application_id: str, action: str, mutate) -> dict:
+def _update_row(application_id: str, action: str, mutate, on_failure=None) -> dict:
     book = require_workbook_writable()
     wb = load_workbook(book)
     try:
@@ -191,6 +223,8 @@ def _update_row(application_id: str, action: str, mutate) -> dict:
             wb.close()
         except Exception:
             pass
+        if on_failure:
+            on_failure()
         raise
 
 
@@ -217,7 +251,108 @@ def cmd_mark_applied(args) -> None:
         return {"Date Applied": applied, "Status": "Applied"}
 
     result = _update_row(args.application_id.strip(), "mark_applied", mutate)
+    move = args.move_folder if args.move_folder is not None else preference("move_folder_on_applied")
+    if move:
+        # Separate step: the application stays marked Applied even if the folder cannot be moved.
+        try:
+            result["folder"] = move_to_applied(args.application_id.strip())
+        except Exception as exc:  # noqa: BLE001
+            result["folder"] = f"not moved: {exc}. Run `tracker move-applied` later to retry."
     print(json.dumps(result) if args.json else _fmt(result))
+
+
+def applied_destination(folder_text) -> tuple[Path | None, Path | None, str]:
+    """(source, destination, reason). Source is None when there is nothing to move."""
+    text = str(folder_text or "").strip()
+    if not text:
+        return None, None, "no folder recorded"
+    src = Path(text)
+    if not src.is_dir():
+        return None, None, "folder not found on disk"
+    if src.parent.name.casefold() == "applied":
+        return None, None, "already under Applied/"
+    dst = src.parent / "Applied" / src.name
+    if dst.exists():
+        return None, None, f"{dst} already exists; left in place"
+    return src, dst, ""
+
+
+def move_to_applied(application_id: str) -> str:
+    """Move Applications/<year>/<folder> to Applications/<year>/Applied/<folder> and update the
+    tracker row (backup, temp save, verify, atomic replace). Safe no-op when there is no folder,
+    it is already moved, or the target exists. Rolls the folder back if the workbook write fails."""
+    moved: list[tuple[Path, Path]] = []
+    note: list[str] = []
+
+    def mutate(ws, h, row):
+        src, dst, reason = applied_destination(ws.cell(row, h["Application Folder"]).value)
+        if src is None:
+            note.append(reason)
+            return None
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        shutil.move(str(src), str(dst))
+        moved.append((src, dst))
+        ws.cell(row, h["Application Folder"]).value = str(dst)
+        return {"Application Folder": str(dst)}
+
+    def undo():
+        for src, dst in moved:
+            if dst.exists() and not src.exists():
+                shutil.move(str(dst), str(src))
+
+    _update_row(application_id, "move_to_applied", mutate, on_failure=undo)
+    return f"moved to {moved[0][1]}" if moved else f"unchanged ({note[0] if note else 'nothing to do'})"
+
+
+def cmd_move_applied(args) -> None:
+    ids = []
+    if args.application_id:
+        ids = [args.application_id.strip()]
+    else:
+        wb = load_workbook(workbook_path(), read_only=True)
+        try:
+            ws = wb["Applications"]
+            h = headers(ws, APPLICATION_HEADERS)
+            for _, values in iter_value_rows(ws):
+                if str(row_value(values, h["Status"]) or "").strip().casefold() != "applied":
+                    continue
+                if applied_destination(row_value(values, h["Application Folder"]))[0] is not None:
+                    ids.append(str(row_value(values, h["Application ID"])).strip())
+        finally:
+            wb.close()
+    if not ids:
+        print("Nothing to move.")
+        return
+    for app_id in ids:
+        print(f"{app_id} | {move_to_applied(app_id)}")
+
+
+def cmd_refresh_launchers(args) -> None:
+    """Rewrite the launcher in every folder that has one (paths go stale after a plugin update)."""
+    wb = load_workbook(workbook_path(), read_only=True)
+    count = 0
+    try:
+        ws = wb["Applications"]
+        h = headers(ws, APPLICATION_HEADERS)
+        for _, values in iter_value_rows(ws):
+            folder = str(row_value(values, h["Application Folder"]) or "").strip()
+            app_id = str(row_value(values, h["Application ID"]) or "").strip()
+            if not folder or not Path(folder).is_dir() or not app_id:
+                continue
+            if existing_launcher(Path(folder)) is None and not args.create_missing:
+                continue
+            status = str(row_value(values, h["Status"]) or "").strip().casefold()
+            if status not in ("qualified", "on hold") and not args.all:
+                continue
+            for name in ("Mark_Applied.cmd", "Mark Applied.command", "Mark_Applied.sh"):
+                old = Path(folder) / name
+                if old.exists() and name != launcher_name():
+                    old.unlink()  # a stale launcher from another OS
+            write_launcher(Path(folder), app_id, jobagent_root())
+            count += 1
+    finally:
+        wb.close()
+    print(f"REFRESHED {count} launcher(s)")
 
 
 def cmd_set_status(args) -> None:
@@ -252,6 +387,14 @@ def serializable(value):
     return value.isoformat() if isinstance(value, (datetime, date)) else value
 
 
+def _has_cover_letter(folder) -> bool | None:
+    """True/False when the folder exists on disk; None when there is no folder to inspect."""
+    text = str(folder or "").strip()
+    if not text or not Path(text).is_dir():
+        return None
+    return (Path(text) / COVER_LETTER).exists()
+
+
 def cmd_queue(args) -> None:
     wb = load_workbook(workbook_path(), read_only=True)
     rows = []
@@ -274,6 +417,7 @@ def cmd_queue(args) -> None:
                 "job_url": row_value(values, h["Job URL"]),
                 "application_folder": row_value(values, h["Application Folder"]),
                 "date_found": serializable(row_value(values, h["Date Found"])),
+                "cover_letter": _has_cover_letter(row_value(values, h["Application Folder"])),
             })
     finally:
         wb.close()
@@ -292,6 +436,8 @@ def cmd_queue(args) -> None:
             print(f"  Apply:  {r['job_url']}")
         if r["application_folder"]:
             print(f"  Folder: {r['application_folder']}")
+        if r["cover_letter"] is False and preference("always_create_cover_letter"):
+            print("  Cover letter: MISSING")
 
 
 def cmd_log_search(args) -> None:
@@ -347,6 +493,7 @@ def main(argv=None) -> None:
     p.add_argument("--salary", default="")
     p.add_argument("--fit", type=float)
     p.add_argument("--resume", help="Path to the tailored resume; it is copied into the application folder.")
+    p.add_argument("--cover-letter", help="Path to the cover letter; it is copied into the folder as Cover_Letter.docx.")
     p.add_argument("--notes", default="")
     p.add_argument("--date", help="YYYYMMDD; defaults to today")
     p.add_argument("--allow-similar", action="store_true", help="Proceed despite a similar-title match at the same company.")
@@ -357,8 +504,19 @@ def main(argv=None) -> None:
     p.add_argument("--application-id", required=True)
     p.add_argument("--confirmed-submitted", action="store_true")
     p.add_argument("--date", help="YYYY-MM-DD; defaults to today")
+    p.add_argument("--move-folder", action=argparse.BooleanOptionalAction, default=None,
+                   help="Move the folder into Applications/<year>/Applied/ (default: preferences.move_folder_on_applied).")
     p.add_argument("--json", action="store_true")
     p.set_defaults(func=cmd_mark_applied)
+
+    p = sub.add_parser("move-applied", help="Move folders of already-Applied applications into Applied/ (all, or one).")
+    p.add_argument("--application-id")
+    p.set_defaults(func=cmd_move_applied)
+
+    p = sub.add_parser("refresh-launchers", help="Rewrite Mark Applied launchers after a plugin update or move.")
+    p.add_argument("--all", action="store_true", help="Include every status, not just Qualified and On Hold.")
+    p.add_argument("--create-missing", action="store_true", help="Also add a launcher where a folder has none.")
+    p.set_defaults(func=cmd_refresh_launchers)
 
     p = sub.add_parser("set-status", help="Set a non-Applied status (Skipped, On Hold, Interview, ...).")
     p.add_argument("--application-id", required=True)

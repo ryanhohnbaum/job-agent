@@ -75,15 +75,18 @@ Select roles at or above `minimum_fit_score`. Never round up to reach the thresh
 For each selected role:
 
 1. Invoke the `jobagent-tailor` skill to produce a verified tailored resume named `YYYYMMDD_Company_Role.docx`.
-2. Create the application record and folder, attaching the resume:
+2. Unless `preferences.always_create_cover_letter` is `false` in `Config/profile.yaml`, write the cover letter (see the "Cover letter" section of `jobagent-tailor`). It is built and verified to exactly one page by `cover-letter build`.
+3. Create the application record and folder, attaching the resume and the cover letter:
 
 ```
 tracker create --company "<Company>" --role "<Title>" --reqid "<ReqID>" --url "<official apply URL>" \
   --location "<Location>" --work-model "<Remote|Hybrid|Onsite>" --salary "<as disclosed>" --fit <score> \
-  --resume "<path to tailored docx>" --notes "<one-line fit rationale; key gaps>"
+  --resume "<path to tailored docx>" --cover-letter "<path to Cover_Letter.docx>" \n  --notes "<one-line fit rationale; key gaps>"
 ```
 
-3. If Playwright is installed, save posting evidence into the new folder:
+   `create` also puts a double-click "Mark Applied" file in the folder (unless `preferences.mark_applied_command_file` is `false`) and prints a WARNING if the cover letter is missing. Treat that warning as unfinished work: run `cover-letter build <spec.json> --out-dir "<application folder>"`.
+
+4. If Playwright is installed, save posting evidence into the new folder:
    `capture-posting "<official URL>" "<application folder>/Job_Posting.pdf"`. If that fails or Playwright is missing, say so; do not substitute reconstructed text.
 
 ## Step 6: Log and report
