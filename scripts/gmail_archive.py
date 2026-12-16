@@ -9,13 +9,13 @@ import re
 import shutil
 import sys
 import time
-from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from email.utils import parsedate_to_datetime
 from pathlib import Path
 from typing import Any
 
 from google.oauth2.credentials import Credentials
+from google.auth.exceptions import RefreshError
 from google.auth.transport.requests import Request
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
@@ -31,6 +31,12 @@ except Exception:
     pass
 
 from common import jobagent_root, load_profile  # noqa: E402
+from gmail_rules import (  # noqa: E402
+    ATS_DOMAINS, INTERVIEW_KINDS, INTERVIEWING, MOVED, NOT_JOB_MAIL, RELABEL_CONFIDENCE, RETIRED_KINDS, RULES_VERSION,
+    Classification, application_score, choose_application, classify, id_fits_date, is_administrative_account_email, is_bulk_mail,
+    is_incomplete_application, is_non_substantive_recruiting_email,
+    next_status, norm, repaired_status,
+)
 
 ROOT = jobagent_root()
 CONFIG = ROOT / "Config"
@@ -41,28 +47,13 @@ PROCESSED_FILE = CONFIG / "gmail_processed.json"
 PENDING_FILE = CONFIG / "gmail_pending.json"
 SCOPES = ["https://www.googleapis.com/auth/gmail.readonly"]
 
-ARCHIVABLE_KINDS = {
-    "Application Confirmation",
-    "Recruiter Outreach",
-    "Interview Invite",
-    "Screening Request",
-    "Scheduling",
-    "Assessment",
-    "Follow-up",
-    "Rejection",
-    "Offer",
-    "Withdrawal",
-}
+REVIEW_FILE = CONFIG / "gmail_review_state.json"
 
-TERMINAL_KINDS = {"Rejection", "Offer", "Withdrawal"}
-
-
-def norm(text: Any) -> str:
-    return re.sub(r"\s+", " ", re.sub(r"[^a-z0-9]+", " ", str(text or "").lower())).strip()
-
-
-def compact_norm(text: Any) -> str:
-    return re.sub(r"[^a-z0-9]+", "", str(text or "").lower())
+# Gmail files some real decisions under Promotions, so search that category for job mail only.
+JOB_MAIL_FILTER = (
+    "(from:(" + " OR ".join(ATS_DOMAINS) + ") OR subject:(application OR applying OR candidacy OR interview"
+    " OR recruitment OR recruiting OR \"your interest\" OR \"job update\"))"
+)
 
 
 def safe_filename(text: Any) -> str:
@@ -154,7 +145,9 @@ def is_gmail_retryable_error(exc: Exception) -> bool:
     text = str(exc).lower()
     if isinstance(exc, HttpError):
         status = getattr(exc.resp, "status", None)
-        return status in (403, 429, 500, 502, 503, 504) and (
+        if status in (500, 502, 503, 504):
+            return True
+        return status in (403, 429) and (
             "ratelimitexceeded" in text
             or "rate limit" in text
             or "quota exceeded" in text
@@ -252,395 +245,6 @@ def first_blank_row(ws, key_col: int = 1) -> int:
     return r
 
 
-@dataclass
-class Classification:
-    kind: str
-    confidence: float
-    reason: str
-
-
-def contains_any(text_n: str, phrases: tuple[str, ...] | list[str]) -> str | None:
-    for p in phrases:
-        pn = norm(p)
-        if pn and pn in text_n:
-            return p
-    return None
-
-
-def classify(subject: str, body: str, sender: str = "") -> Classification:
-    """Content-aware employment email classifier.
-
-    Important precedence rule: outcome/disposition beats courtesy language.
-    Many rejection emails begin with "thank you for applying" or mention the
-    hiring team; those must still classify as Rejection when the body says the
-    candidate will not move forward.
-    """
-    subject_n = norm(subject)
-    body_n = norm(body)
-    sender_n = norm(sender)
-    text_n = norm(f"{subject} {body}")
-
-    # Strong rejection/disposition signals. Keep this BEFORE confirmation and
-    # recruiter language. These phrases are intentionally body-aware.
-    rejection_phrases = (
-        "decided not to move forward",
-        "not to move forward with your candidacy",
-        "not be moving forward with your candidacy",
-        "will not be moving forward with your candidacy",
-        "will not move forward with your candidacy",
-        "not moving forward with your application",
-        "not be moving forward with your application",
-        "will not be moving forward with your application",
-        "not moving forward with your candidacy",
-        "regret to inform you",
-        "unfortunately we will not be moving forward",
-        "unfortunately we are not moving forward",
-        "unfortunately we have decided not to move forward",
-        "unfortunately we are unable to move forward",
-        "unable to move forward with your candidacy",
-        "unable to move forward with your application",
-        "we will not be proceeding",
-        "we are not proceeding",
-        "not selected",
-        "you were not selected",
-        "not selected for this position",
-        "not selected for the role",
-        "not selected to move forward",
-        "we have decided not to proceed",
-        "we have decided to proceed with other candidates",
-        "we have decided to move forward with other candidates",
-        "we've decided to move forward with other candidates",
-        "we’ve decided to move forward with other candidates",
-        "decided to move forward with other candidates",
-        "move forward with other candidates",
-        "moving forward with other candidates",
-        "move forward with candidates whose qualifications",
-        "moving forward with candidates whose qualifications",
-        "pursue other candidates",
-        "unable to offer you a position",
-        "unable to offer you employment",
-        "will not be moving forward",
-        "will not move forward",
-        "unable to move forward",
-        "unable to move forward at this time",
-        "are not moving forward",
-        "not be progressing",
-        "not progressing",
-        "other candidates whose qualifications more closely match",
-        "other candidates more closely match",
-        "not a match at this time",
-        "not the right match at this time",
-        "we won't be moving forward",
-        "we will keep your resume on file",
-        "keep your resume on file for future opportunities",
-        "wish you the best in your job search",
-        "wish you success in your job search",
-        "we are unable to offer you the position",
-        "don't see a solid fit",
-        "do not see a solid fit",
-        "not see a solid fit",
-        "not a solid fit at this time",
-        "not a good fit at this time",
-        "not a strong fit at this time",
-        "opportunity didn't work out",
-    )
-    hit = contains_any(text_n, rejection_phrases)
-    if hit:
-        return Classification("Rejection", 0.98, f"Body/subject contains rejection signal: '{hit}'.")
-
-    # Defensive fallback for ATS rejection emails that vary contractions and
-    # pronouns around the same meaning, e.g. "After thoughtful consideration,
-    # we've decided to move forward with other candidates...".
-    if ("decided to move forward" in text_n and "other candidate" in text_n):
-        return Classification("Rejection", 0.98, "Body contains rejection signal: decided to move forward with other candidates.")
-    if ("move forward" in text_n and "other candidate" in text_n and ("after careful consideration" in text_n or "after thoughtful consideration" in text_n)):
-        return Classification("Rejection", 0.97, "Body contains rejection signal: moving forward with other candidates after consideration.")
-    if ("profile will remain" in text_n and "database" in text_n and "suitable opportunity" in text_n):
-        return Classification("Rejection", 0.96, "Body says profile will remain on file/database for future opportunities.")
-
-    if ("unable to move forward" in text_n and ("application" in text_n or "hiring needs" in text_n or "qualifications" in text_n)):
-        return Classification("Rejection", 0.98, "Body says employer is unable to move forward with the application.")
-    if ("unable to proceed" in text_n and ("application" in text_n or "candidate" in text_n)):
-        return Classification("Rejection", 0.97, "Body says employer is unable to proceed with the application.")
-
-    offer_phrases = (
-        "pleased to offer you",
-        "we are pleased to offer you",
-        "would like to offer you the position",
-        "formal offer of employment",
-        "your offer letter",
-        "attached is your offer letter",
-    )
-    hit = contains_any(text_n, offer_phrases)
-    if hit:
-        return Classification("Offer", 0.98, f"Contains offer signal: '{hit}'.")
-
-    withdrawal_phrases = (
-        "withdraw your application",
-        "application has been withdrawn",
-        "you have withdrawn",
-    )
-    hit = contains_any(text_n, withdrawal_phrases)
-    if hit:
-        candidate_initiated = (
-            "you withdrew" in text_n
-            or "you have withdrawn" in text_n
-            or "your withdrawal" in text_n
-            or "withdrawn your application" in text_n
-            or "request to withdraw" in text_n
-            or "i withdraw" in text_n
-            or "i am withdrawing" in text_n
-            or "i have withdrawn" in text_n
-            or "candidate withdrew" in text_n
-        )
-        if candidate_initiated:
-            return Classification("Withdrawal", 0.95, f"Contains candidate-initiated withdrawal signal: '{hit}'.")
-        # Do not let employer phrases like "unable to move forward" or generic
-        # "withdrawn from consideration" outrank rejection. In ambiguous cases,
-        # withdrawal is too rare and should fall through to other classifiers.
-    interview_phrases = (
-        "interview invitation",
-        "invite you to interview",
-        "schedule an interview",
-        "would like to interview",
-        "meet with the team",
-        "meet the team",
-        "next round",
-        "next step is an interview",
-        "phone interview",
-        "video interview",
-    )
-    hit = contains_any(text_n, interview_phrases)
-    if hit:
-        return Classification("Interview Invite", 0.93, f"Contains interview signal: '{hit}'.")
-
-    assessment_phrases = (
-        "assessment",
-        "take home",
-        "take-home",
-        "skills test",
-        "case study",
-        "assignment",
-        "coding challenge",
-    )
-    hit = contains_any(text_n, assessment_phrases)
-    if hit:
-        return Classification("Assessment", 0.90, f"Contains assessment signal: '{hit}'.")
-
-    scheduling_phrases = (
-        "please share your availability",
-        "send your availability",
-        "calendar invite",
-        "schedule a time",
-        "scheduling link",
-        "calendly",
-        "available times",
-    )
-    hit = contains_any(text_n, scheduling_phrases)
-    if hit:
-        return Classification("Scheduling", 0.88, f"Contains scheduling signal: '{hit}'.")
-
-    screening_phrases = (
-        "screening call",
-        "introductory call",
-        "recruiter screen",
-        "talent screen",
-        "initial screen",
-    )
-    hit = contains_any(text_n, screening_phrases)
-    if hit:
-        return Classification("Screening Request", 0.88, f"Contains screening signal: '{hit}'.")
-
-    confirmation_phrases = (
-        "thank you for submitting your application",
-        "thanks for submitting your application",
-        "submitted your application",
-        "your application was submitted",
-        "your application has been submitted",
-        "your application with",
-        "we received your application",
-        "we have received your application",
-        "we've received your application",
-        "application received",
-        "application has been received",
-        "application was received",
-        "successfully received your application",
-        "thank you for applying",
-        "thanks for applying",
-        "thank you for your application",
-        "we appreciate your application",
-        "appreciate your application",
-        "we received your resume",
-        "we've received your resume",
-        "we have received your resume",
-        "received your resume",
-        "resume received",
-        "application will be reviewed",
-        "will be reviewing your application",
-    )
-    hit = contains_any(text_n, confirmation_phrases)
-    if hit:
-        return Classification("Application Confirmation", 0.90, f"Contains confirmation signal: '{hit}'.")
-
-    # Workday/ATS confirmation emails often have short subjects such as
-    # "Your Application with Novanta" while the body is sparse or templated.
-    # This fallback still comes AFTER rejection/offer/interview checks.
-    if subject_n.startswith("your application with") or subject_n.startswith("thank you for submitting your application"):
-        return Classification("Application Confirmation", 0.88, "Subject is an ATS application-submission confirmation.")
-    if "application" in subject_n and "thank you for submitting" in text_n:
-        return Classification("Application Confirmation", 0.88, "Body thanks candidate for submitting the application.")
-
-    # ATS status/update messages from Workday/Ashby/etc. often contain generic
-    # signature text like "Talent Acquisition Team." That signature alone should
-    # NOT turn the message into Recruiter Outreach. If no stronger outcome above
-    # matched, classify common ATS application-status receipts as confirmation/status evidence.
-    ats_sender_markers = (
-        "myworkday.com",
-        "workday",
-        "ashbyhq.com",
-        "greenhouse",
-        "lever.co",
-        "smartrecruiters",
-        "icims",
-        "successfactors",
-        "taleo",
-    )
-    ats_like_sender = any(m in sender_n for m in ats_sender_markers)
-    ats_confirmation_subjects = (
-        "your application to",
-        "your application with",
-        "your recent job application",
-        "thank you for your interest in",
-        "thanks for your interest in",
-        "thank you for applying",
-        "thanks for applying",
-        "application received",
-        "application update",
-    )
-    if (ats_like_sender or "talent acquisition team" in text_n) and contains_any(subject_n, ats_confirmation_subjects):
-        if (
-            "your application will be taken into careful consideration" in text_n
-            or "application will be taken into careful consideration" in text_n
-            or "your application" in subject_n
-            or "your recent job application" in subject_n
-            or "thank you for your interest" in text_n
-        ):
-            return Classification("Application Confirmation", 0.86, "ATS application-status message; no stronger rejection/interview/offer outcome found.")
-
-    if "your application will be taken into careful consideration" in text_n or "application will be taken into careful consideration" in text_n:
-        return Classification("Application Confirmation", 0.86, "Body says the application will be taken into careful consideration.")
-
-    followup_phrases = (
-        "following up on your application",
-        "follow up on your application",
-        "follow-up on your application",
-        "checking in on your application",
-        "status of your application",
-    )
-    hit = contains_any(text_n, followup_phrases)
-    if hit:
-        return Classification("Follow-up", 0.78, f"Contains follow-up signal: '{hit}'.")
-
-    admin_phrases = (
-        "verify your candidate account",
-        "verify candidate account",
-        "activate your candidate account",
-        "candidate account verification",
-        "confirm your identity",
-        "reset your password",
-        "candidate account",
-        "verification code",
-    )
-    hit = contains_any(text_n, admin_phrases)
-    if hit:
-        return Classification("Administrative", 0.90, f"Contains administrative/candidate-account signal: '{hit}'.")
-
-    # Recruiter Outreach is intentionally late and low-confidence. It should
-    # capture true outreach/networking messages, not ATS status emails whose only
-    # recruiter signal is a generic signature.
-    recruiter_phrases = (
-        "recruiter",
-        "talent acquisition",
-        "hiring team",
-        "sourcer",
-        "recruiting team",
-        "open role",
-        "opportunity at",
-    )
-    hit = contains_any(text_n, recruiter_phrases)
-    if hit:
-        return Classification("Recruiter Outreach", 0.72, f"Contains recruiter/talent signal without stronger outcome: '{hit}'.")
-
-    return Classification("Other", 0.40, "No strong employment lifecycle signal found in subject/body.")
-
-
-def is_administrative_account_email(subject: str, body: str) -> bool:
-    text_n = norm(f"{subject} {body}")
-    if classify(subject, body).kind in ARCHIVABLE_KINDS:
-        return False
-    admin_subjects = (
-        "verify your candidate account",
-        "verify candidate account",
-        "activate your candidate account",
-        "candidate account verification",
-        "verify your email",
-        "verify your email address",
-        "activate your account",
-        "set your password",
-        "reset your password",
-    )
-    return bool(contains_any(text_n, admin_subjects))
-
-
-def is_non_substantive_recruiting_email(subject: str, body: str) -> bool:
-    text_n = norm(f"{subject} {body}")
-    phrases = (
-        "how was your recruiting experience",
-        "candidate experience survey",
-        "recruiting experience survey",
-        "tell us about your recruiting experience",
-        "share feedback on your recruiting experience",
-        "take our candidate survey",
-    )
-    return bool(contains_any(text_n, phrases))
-
-
-def has_strong_job_context(text: str) -> bool:
-    text_n = norm(text)
-    phrases = (
-        "application", "applied", "applying", "candidate", "interview",
-        "recruiter", "recruiting", "talent acquisition", "hiring team",
-        "hiring manager", "screening call", "assessment", "position at",
-        "position with", "role at", "role with", "opportunity at",
-    )
-    return bool(contains_any(text_n, phrases))
-
-
-def message_is_on_or_after_application(app: dict, msg_dt: datetime) -> bool:
-    applied = app.get("date_applied")
-    if not applied:
-        return True
-    try:
-        applied_date = applied.date() if hasattr(applied, "date") else applied
-        return msg_dt.date() >= applied_date
-    except Exception:
-        return True
-
-
-def company_identity_match(app: dict, subject: str, participants: str) -> bool:
-    company = norm(app["company"])
-    if not company:
-        return False
-    participant_n = norm(participants)
-    subject_n = norm(subject)
-    company_pattern = r"(?<![a-z0-9])" + re.escape(company) + r"(?![a-z0-9])"
-    if re.search(company_pattern, participant_n) or re.search(company_pattern, subject_n):
-        return True
-    company_compact = compact_norm(app["company"])
-    participant_compact = compact_norm(participants)
-    return len(company_compact) >= 5 and company_compact in participant_compact
-
-
 def load_applications() -> list[dict]:
     wb = load_workbook(LOG_FILE, read_only=True, data_only=False)
     try:
@@ -678,45 +282,6 @@ def load_applications() -> list[dict]:
         return rows
     finally:
         wb.close()
-
-
-def application_score(app: dict, subject: str, body: str, participants: str, thread_id: str, thread_map: dict, msg_dt: datetime) -> int:
-    if thread_map.get(thread_id) == app["id"]:
-        return 100
-    if not message_is_on_or_after_application(app, msg_dt):
-        return 0
-    subject_n = norm(subject)
-    combined_n = norm(f"{subject} {body}")
-    combined_compact = compact_norm(f"{subject} {body}")
-    req = norm(app["reqid"])
-    req_compact = compact_norm(app["reqid"])
-    role = norm(app["role"])
-    if req and (req in combined_n or (req_compact and len(req_compact) >= 5 and req_compact in combined_compact)):
-        return 95
-    employer_identified = company_identity_match(app, subject, participants)
-    job_context = has_strong_job_context(f"{subject} {body}")
-    if role and role in subject_n and job_context:
-        return 92
-    if employer_identified and role and role in combined_n and job_context:
-        return 90
-    if employer_identified and job_context:
-        return 80
-    return 0
-
-
-def choose_application(apps: list[dict], subject: str, body: str, participants: str, thread_id: str, thread_map: dict, msg_dt: datetime) -> dict | None:
-    scored = sorted(((application_score(a, subject, body, participants, thread_id, thread_map, msg_dt), a) for a in apps), key=lambda x: x[0], reverse=True)
-    if scored and scored[0][0] >= 80:
-        best_score, best = scored[0]
-        if len(scored) == 1 or scored[1][0] != best_score or best_score == 100:
-            return best
-        return None
-    combined_n = norm(f"{subject} {body}")
-    if has_strong_job_context(combined_n):
-        role_matches = [a for a in apps if message_is_on_or_after_application(a, msg_dt) and norm(a["role"]) and norm(a["role"]) in combined_n]
-        if len(role_matches) == 1:
-            return role_matches[0]
-    return None
 
 
 def render_pdf(html_body: str, headers: dict[str, str], output_path: Path, gmail_id: str, classification: Classification):
@@ -781,52 +346,76 @@ def find_existing_correspondence(corr_ws, h: dict[str, int], app_id: str, gmail_
     c_subject = find_col(h, "Subject")
     c_direction = find_col(h, "Direction")
     subj_n = norm(subject)
+    same_email = None
     for r in range(2, corr_ws.max_row + 1):
         if str(corr_ws.cell(r, c_app).value or "").strip() != app_id:
             continue
-        if c_gmail and gmail_id and str(corr_ws.cell(r, c_gmail).value or "").strip() == gmail_id:
+        row_dt = corr_ws.cell(r, c_date).value if c_date else None
+        # An ID logged against the wrong row must not redirect this message onto it.
+        if c_gmail and gmail_id and str(corr_ws.cell(r, c_gmail).value or "").strip() == gmail_id and id_fits_date(gmail_id, row_dt):
             return r
-        if c_subject and c_direction:
-            row_subject = norm(corr_ws.cell(r, c_subject).value)
-            row_direction = str(corr_ws.cell(r, c_direction).value or "").strip()
-            if row_subject == subj_n and row_direction == direction:
-                if c_date:
-                    row_dt = corr_ws.cell(r, c_date).value
-                    try:
-                        if hasattr(row_dt, "date") and row_dt.date() == dt.date():
-                            return r
-                    except Exception:
-                        pass
-                else:
-                    return r
-    return None
+        if same_email is None and c_subject and c_direction:
+            if norm(corr_ws.cell(r, c_subject).value) == subj_n and str(corr_ws.cell(r, c_direction).value or "").strip() == direction:
+                if not c_date or (hasattr(row_dt, "date") and row_dt.date() == dt.date()):
+                    same_email = r
+    return same_email
 
 
-def existing_pdf_for_message(app: dict, gmail_id: str, dt: datetime, subject: str, direction: str) -> Path | None:
-    if not LOG_FILE.exists():
-        return None
-    wb = load_workbook(LOG_FILE, read_only=True, data_only=False)
-    try:
-        if "Correspondence" not in wb.sheetnames:
-            return None
-        ws = wb["Correspondence"]
-        h = ws_headers(ws)
-        c_pdf = find_col(h, "PDF Filename", "File", "Filename")
-        if not c_pdf:
-            return None
-        row = find_existing_correspondence(ws, h, app["id"], gmail_id, dt, subject, direction)
-        if not row:
-            return None
-        name = str(ws.cell(row, c_pdf).value or "").strip()
-        if not name:
-            return None
-        candidate = app["folder"] / name
-        return candidate if candidate.exists() else None
-    finally:
-        wb.close()
+def update_application_row(apps_ws, app_h, app_row: int, corr_ws, corr_h, app_id: str, dt: datetime,
+                           direction: str, kind: str, replaced_kind: str, incomplete: bool) -> None:
+    """Bring one Applications row in line with its correspondence after a row was written."""
+    def col(*names):
+        return find_col(app_h, *names)
+
+    c_app, c_kind = require_col(corr_h, "Application ID"), require_col(corr_h, "Correspondence Type", "Type")
+    c_date, c_direction = find_col(corr_h, "Date", "Correspondence Date"), find_col(corr_h, "Direction")
+    logged = []
+    for r in range(2, corr_ws.max_row + 1):
+        row_kind = str(corr_ws.cell(r, c_kind).value or "").strip()
+        if str(corr_ws.cell(r, c_app).value or "").strip() == app_id and row_kind not in RETIRED_KINDS:
+            row_dt = corr_ws.cell(r, c_date).value if c_date else None
+            row_direction = str(corr_ws.cell(r, c_direction).value or "").strip() if c_direction else "Incoming"
+            logged.append((row_dt, row_direction, row_kind))
+
+    # Latest correspondence comes from the dates in the log, not the order messages were read.
+    dated = [entry for entry in logged if isinstance(entry[0], datetime)]
+    latest = max(dated, key=lambda entry: entry[0]) if dated else (None, "", None)
+    if col("Latest Correspondence Date"):
+        apps_ws.cell(app_row, col("Latest Correspondence Date")).value = latest[0]
+    if col("Latest Correspondence Type"):
+        apps_ws.cell(app_row, col("Latest Correspondence Type")).value = latest[2]
+
+    if direction != "Incoming" or not col("Status"):
+        return
+    status = apps_ws.cell(app_row, col("Status"))
+    original = str(status.value or "").strip()
+    applied = apps_ws.cell(app_row, col("Date Applied")) if col("Date Applied") else None
+    interview = apps_ws.cell(app_row, col("Interview Date")) if col("Interview Date") else None
+    rejected = apps_ws.cell(app_row, col("Rejection Date")) if col("Rejection Date") else None
+    if replaced_kind:
+        remaining = [k for _, d, k in logged if d != "Outgoing"]
+        status.value = repaired_status(str(status.value or ""), replaced_kind, remaining, bool(applied and applied.value))
+        if rejected is not None and replaced_kind == "Rejection" and "Rejection" not in remaining:
+            rejected.value = None
+        if interview is not None and replaced_kind in INTERVIEW_KINDS and not INTERVIEW_KINDS & set(remaining):
+            if hasattr(interview.value, "date") and interview.value.date() == dt.date():
+                interview.value = None
+
+    after = next_status(str(status.value or "").strip(), kind, incomplete)
+    if after != original:
+        status.value = after
+        if after == "Applied" and applied is not None and not applied.value:
+            receipts = [e[0] for e in dated if e[2] == "Application Confirmation"]
+            applied.value = min(receipts) if receipts else None
+    if kind == "Application Confirmation" and col("Confirmation Received"):
+        apps_ws.cell(app_row, col("Confirmation Received")).value = "Yes"
+    if kind == "Interview Invite" and interview is not None and not interview.value and kind in INTERVIEW_KINDS and after in INTERVIEWING:
+        interview.value = dt.replace(tzinfo=None)
+    if kind == "Rejection" and rejected is not None and not rejected.value and after == "Rejected":
+        rejected.value = dt.date()
 
 
-def write_or_update_excel(app: dict, dt: datetime, direction: str, sender_to: str, subject: str, classification: Classification, pdf_path: Path, gmail_id: str, reprocess: bool) -> str:
+def write_or_update_excel(app: dict, dt: datetime, direction: str, sender_to: str, subject: str, classification: Classification, pdf_path: Path, gmail_id: str, reprocess: bool, incomplete: bool = False) -> str:
     wb = load_workbook(LOG_FILE)
     try:
         apps_ws = wb["Applications"]
@@ -855,7 +444,11 @@ def write_or_update_excel(app: dict, dt: datetime, direction: str, sender_to: st
             row = first_blank_row(corr_ws, c_app)
 
         existing_kind = str(corr_ws.cell(row, c_kind).value or "").strip()
-        if row and existing_kind and existing_kind != classification.kind and c_pdf:
+        # A tentative verdict never replaces a label already in the log.
+        if existing_kind and existing_kind != classification.kind and classification.confidence < RELABEL_CONFIDENCE:
+            classification = Classification(existing_kind, classification.confidence, f"Kept logged label; {classification.reason}")
+        relabelled = bool(existing_kind) and existing_kind != classification.kind
+        if relabelled and classification.kind not in RETIRED_KINDS and c_pdf:
             old_pdf_name = str(corr_ws.cell(row, c_pdf).value or "").strip()
             old_pdf = app["folder"] / old_pdf_name if old_pdf_name else None
             if old_pdf and old_pdf.exists():
@@ -879,7 +472,7 @@ def write_or_update_excel(app: dict, dt: datetime, direction: str, sender_to: st
         if c_kind: values[c_kind] = classification.kind
         if c_pdf: values[c_pdf] = pdf_path.name
         if c_folder: values[c_folder] = str(app["folder"])
-        if c_notes and reprocess:
+        if c_notes and relabelled:
             note = str(corr_ws.cell(row, c_notes).value or "").strip()
             suffix = f"Reclassified {datetime.now():%Y-%m-%d %H:%M} by content-aware watcher."
             if suffix not in note:
@@ -887,44 +480,19 @@ def write_or_update_excel(app: dict, dt: datetime, direction: str, sender_to: st
         for col, value in values.items():
             corr_ws.cell(row, col).value = value
 
-        app_row = app["row"]
-        c_latest_date = find_col(app_h, "Latest Correspondence Date")
-        c_latest_type = find_col(app_h, "Latest Correspondence Type")
-        if c_latest_date: apps_ws.cell(app_row, c_latest_date).value = dt.replace(tzinfo=None)
-        if c_latest_type: apps_ws.cell(app_row, c_latest_type).value = classification.kind
-
-        c_status = find_col(app_h, "Status")
-        c_conf = find_col(app_h, "Confirmation Received")
-        c_interview = find_col(app_h, "Interview Date")
-        c_rej = find_col(app_h, "Rejection Date")
-        if direction == "Incoming" and c_status:
-            if classification.kind == "Application Confirmation":
-                if c_conf: apps_ws.cell(app_row, c_conf).value = "Yes"
-                current = str(apps_ws.cell(app_row, c_status).value or "")
-                if current in ("Qualified", "Prepared", "Resume Created", "Application In Progress", "Ready for Review"):
-                    apps_ws.cell(app_row, c_status).value = "Applied"
-            elif classification.kind in ("Recruiter Outreach", "Screening Request"):
-                current = str(apps_ws.cell(app_row, c_status).value or "")
-                if current not in ("Applied", "Interview", "Interviewing", "Rejected", "Offer", "Withdrawn", "Closed", "Skipped", "Do Not Reapply"):
-                    apps_ws.cell(app_row, c_status).value = "Recruiter Contact"
-            elif classification.kind in ("Interview Invite", "Scheduling", "Assessment"):
-                apps_ws.cell(app_row, c_status).value = "Interviewing"
-                if classification.kind == "Interview Invite" and c_interview and not apps_ws.cell(app_row, c_interview).value:
-                    apps_ws.cell(app_row, c_interview).value = dt.replace(tzinfo=None)
-            elif classification.kind == "Rejection":
-                apps_ws.cell(app_row, c_status).value = "Rejected"
-                if c_rej: apps_ws.cell(app_row, c_rej).value = dt.date()
-            elif classification.kind == "Offer":
-                apps_ws.cell(app_row, c_status).value = "Offer"
-            elif classification.kind == "Withdrawal":
-                apps_ws.cell(app_row, c_status).value = "Withdrawn"
+        update_application_row(apps_ws, app_h, app["row"], corr_ws, corr_h, app["id"], dt, direction,
+                               classification.kind, existing_kind if relabelled else "", incomplete)
 
         tmp = LOG_FILE.with_name(f"{LOG_FILE.stem}.gmail_archive.{datetime.now():%Y%m%d%H%M%S%f}.tmp.xlsx")
         wb.save(tmp)
         wb.close()
         check = load_workbook(tmp, read_only=True, data_only=False)
         check.close()
-        tmp.replace(LOG_FILE)
+        try:
+            tmp.replace(LOG_FILE)
+        except OSError:
+            tmp.unlink(missing_ok=True)
+            raise
         return action
     except Exception:
         try:
@@ -951,125 +519,268 @@ def iter_gmail_messages(service, query: str, *, page_size: int = 25, limit: int 
             break
 
 
+class LoggedMail:
+    """What the workbook already says about each message; reloaded after a write."""
+
+    def __init__(self):
+        self.refresh()
+
+    def refresh(self) -> None:
+        wb = load_workbook(LOG_FILE)
+        self.corr, self.apps = wb["Correspondence"], wb["Applications"]
+        self.corr_h, self.app_h = ws_headers(self.corr), ws_headers(self.apps)
+
+    def _value(self, row: int, *names: str) -> str:
+        c = find_col(self.corr_h, *names)
+        return str(self.corr.cell(row, c).value or "").strip() if c else ""
+
+    def entry(self, gmail_id: str, dt: datetime) -> tuple[str, str] | None:
+        """(application ID, label) this message is logged under, ignoring rows holding a stale ID."""
+        c_date = find_col(self.corr_h, "Date", "Correspondence Date")
+        for r in range(2, self.corr.max_row + 1):
+            if self._value(r, "Gmail Message ID") == gmail_id and self._value(r, "Application ID"):
+                logged = self.corr.cell(r, c_date).value if c_date else None
+                kind = self._value(r, "Correspondence Type", "Type")
+                if id_fits_date(gmail_id, logged) and kind not in RETIRED_KINDS:
+                    return self._value(r, "Application ID"), kind
+        return None
+
+    def pdf_for(self, app: dict, gmail_id: str, dt: datetime, subject: str, direction: str) -> Path | None:
+        row = find_existing_correspondence(self.corr, self.corr_h, app["id"], gmail_id, dt, subject, direction)
+        name = self._value(row, "PDF Filename", "File", "Filename") if row else ""
+        return app["folder"] / name if name and (app["folder"] / name).exists() else None
+
+    def is_current(self, app: dict, gmail_id: str, dt: datetime, subject: str, direction: str, kind: str, incomplete: bool) -> bool:
+        """True when logging this verdict again would change nothing."""
+        row = find_existing_correspondence(self.corr, self.corr_h, app["id"], gmail_id, dt, subject, direction)
+        if not row or self._value(row, "Gmail Message ID") != gmail_id or self._value(row, "Correspondence Type", "Type") != kind:
+            return False
+        if direction == "Outgoing":
+            return True
+        def current(name):
+            c = find_col(self.app_h, name)
+            return self.apps.cell(app["row"], c).value if c else None
+        status = str(current("Status") or "").strip()
+        if next_status(status, kind, incomplete) != status:
+            return False
+        if kind == "Application Confirmation" and current("Confirmation Received") != "Yes":
+            return False
+        return not (kind == "Rejection" and status == "Rejected" and not current("Rejection Date"))
+
+
+def catch_up_query(apps: list[dict]) -> str:
+    dates = [a["date_applied"] for a in apps if hasattr(a.get("date_applied"), "strftime")]
+    start = min((d.strftime("%Y/%m/%d") for d in dates), default=f"{datetime.now() - timedelta(days=365):%Y/%m/%d}")
+    return f"in:anywhere after:{start} {JOB_MAIL_FILTER}"
+
+
 def process_messages(args) -> None:
     apps = load_applications()
     if not apps:
         print("No application rows with folders found. Nothing to archive.")
         return
 
-    service = get_service()
+    try:
+        service = get_service()
+    except RefreshError as exc:
+        raise SystemExit(f"ERROR Gmail sign-in has expired or been revoked. Run: python jobagent.py gmail-auth --force ({exc.args[0] if exc.args else exc})")
     processed = set(load_json(PROCESSED_FILE, []))
     thread_map = load_json(THREAD_MAP_FILE, {})
     pending = load_json(PENDING_FILE, [])
+    read_only = args.dry_run or args.defer_writes
 
+    def search(query: str) -> list[str]:
+        print(f"Gmail query: {query}")
+        return [m["id"] for m in iter_gmail_messages(
+            service, query, page_size=args.page_size, limit=args.limit,
+            max_retries=args.max_retries, base_sleep=args.backoff_seconds)]
+
+    # Message IDs sort by arrival time. Oldest first keeps the log in the order things happened.
+    def oldest_first(ids) -> list[str]:
+        return sorted(set(ids), key=lambda i: int(i, 16))
+
+    review = load_json(REVIEW_FILE, {})
+    if review.get("rules_version") != RULES_VERSION:
+        review = {"rules_version": RULES_VERSION, "complete": False, "reviewed": []}
+    reviewed_ids = set(review["reviewed"])
+    catch_up: list[str] = []
     if args.message_id:
-        message_refs = [{"id": args.message_id}]
-        query = f"id:{args.message_id}"
+        current = [args.message_id]
+    elif args.query:
+        current = oldest_first(search(args.query))
     else:
-        query = args.query or f"in:anywhere newer_than:{args.days}d -category:promotions"
-        message_refs = list(iter_gmail_messages(
-            service,
-            query,
-            page_size=args.page_size,
-            limit=args.limit,
-            max_retries=args.max_retries,
-            base_sleep=args.backoff_seconds,
-        ))
+        window = f"in:anywhere newer_than:{args.days}d"
+        current = search(f"{window} -category:promotions") + search(f"{window} category:promotions {JOB_MAIL_FILTER}")
+        current = oldest_first(current + [p["gmail_id"] for p in pending if p.get("gmail_id")])
+        if not review["complete"] and not args.defer_writes and not args.limit:
+            catch_up = [i for i in oldest_first(processed | set(search(catch_up_query(apps)))) if i not in reviewed_ids]
+            print(f"Rules changed ({RULES_VERSION}): re-reviewing {len(catch_up)} older job message(s) once.")
 
-    print(f"Gmail query: {query}")
-    print(f"Candidate messages: {len(message_refs)}")
+    print(f"Candidate messages: {len(current)}")
     if args.reprocess:
         print("Mode: REPROCESS processed messages too; duplicate-safe update/insert enabled.")
     if args.dry_run:
         print("Mode: DRY RUN; no PDFs/workbook/state changes.")
-    if args.limit:
-        print(f"Mode: LIMIT {args.limit} message(s).")
-    if args.sleep_seconds:
-        print(f"Mode: throttle {args.sleep_seconds:.2f}s after each full-message read.")
-    if args.direction != "all":
-        print(f"Mode: direction filter {args.direction}.")
+    if args.defer_writes:
+        print("Mode: DEFERRED; matches are queued and logged on the next run with the workbook closed.")
+    if not read_only:
+        print(f"Workbook backup: {backup_workbook('gmail_content_aware')}")
 
-    if not args.dry_run:
-        backup = backup_workbook("gmail_content_aware")
-        print(f"Workbook backup: {backup}")
+    by_id = {a["id"]: a for a in apps}
+    log = LoggedMail()
+    counts = dict.fromkeys(("matched", "inserted", "updated", "unchanged", "retired", "skipped_processed", "skipped_other", "unmatched", "errors"), 0)
 
-    reviewed = archived = updated = skipped_processed = skipped_other = unmatched = 0
+    def save_state() -> None:
+        save_json(THREAD_MAP_FILE, thread_map)
+        save_json(PROCESSED_FILE, sorted(processed))
 
-    for item in message_refs:
-        msg_id = item["id"]
-        if msg_id in processed and not args.reprocess:
-            skipped_processed += 1
-            continue
-        try:
-            req = service.users().messages().get(userId="me", id=msg_id, format="full")
-            msg = execute_gmail_request(req, label=f"messages.get {msg_id}", max_retries=args.max_retries, base_sleep=args.backoff_seconds)
-            if args.sleep_seconds:
-                time.sleep(args.sleep_seconds)
-            payload = msg.get("payload", {})
-            headers = get_headers(payload)
-            msg_direction = direction_from_headers(headers)
-            if args.direction != "all" and msg_direction.lower() != args.direction:
-                skipped_other += 1
-                print(f"SKIP DIRECTION {msg_id} | {msg_direction}")
-                continue
-            html_body, text_body, visible_text = message_content(payload)
-            subject = headers.get("subject", "")
-            sender = headers.get("from", "")
-            to = headers.get("to", "")
-            thread_id = msg.get("threadId", "")
-            dt = email_datetime(headers)
-            participants = f"{sender} {to}"
-            app = choose_application(apps, subject, visible_text, participants, thread_id, thread_map, dt)
-            if not app:
-                unmatched += 1
-                continue
-            classification = classify(subject, visible_text, sender)
-            if is_administrative_account_email(subject, visible_text):
-                print(f"SKIP ADMIN {app['id']} | {app['company']} | {subject}")
-                if not args.dry_run:
-                    processed.add(msg_id)
-                    save_json(PROCESSED_FILE, sorted(processed))
-                continue
-            if is_non_substantive_recruiting_email(subject, visible_text):
-                print(f"SKIP SURVEY {app['id']} | {app['company']} | {subject}")
-                if not args.dry_run:
-                    processed.add(msg_id)
-                    save_json(PROCESSED_FILE, sorted(processed))
-                continue
-            direction = "Outgoing" if "SENT" in (msg.get("labelIds") or []) else "Incoming"
-            if classification.kind == "Other":
-                print(f"SKIP OTHER {app['id']} | {app['company']} | {direction} | {subject} | {classification.reason}")
-                skipped_other += 1
-                if not args.dry_run and args.mark_other_processed:
-                    processed.add(msg_id)
-                    save_json(PROCESSED_FILE, sorted(processed))
-                continue
-            reviewed += 1
-            print(f"MATCH {app['id']} | {app['company']} | {classification.kind} | {direction} | {subject} | {classification.reason}")
-            if args.dry_run:
-                continue
-            app["folder"].mkdir(parents=True, exist_ok=True)
-            pdf_path = existing_pdf_for_message(app, msg_id, dt, subject, direction)
-            if pdf_path is None:
-                pdf_path = unique_pdf_path(app["folder"], dt, classification.kind, direction)
-                render_pdf(html_body, headers, pdf_path, msg_id, classification)
-            sender_to = to if direction == "Outgoing" else sender
-            action = write_or_update_excel(app, dt, direction, sender_to, subject, classification, pdf_path, msg_id, args.reprocess)
-            if action == "updated":
-                updated += 1
-            else:
-                archived += 1
-            thread_map[thread_id] = app["id"]
+    def mark_processed(msg_id: str) -> None:
+        if not read_only:
             processed.add(msg_id)
-            save_json(THREAD_MAP_FILE, thread_map)
-            save_json(PROCESSED_FILE, sorted(processed))
-        except Exception as exc:
-            print(f"ERROR {msg_id}: {exc}")
-            if not args.dry_run:
-                pending.append({"gmail_id": msg_id, "error": str(exc), "ts": datetime.now().isoformat()})
-                save_json(PENDING_FILE, pending)
+            save_state()
 
-    print(f"Matched {reviewed} message(s); inserted {archived}; updated {updated}; skipped processed {skipped_processed}; skipped other {skipped_other}; unmatched {unmatched}.")
+    def record(app, dt, direction, contact, subject, verdict, pdf_path, msg_id, incomplete=False) -> None:
+        action = write_or_update_excel(app, dt, direction, contact, subject, verdict, pdf_path, msg_id, True, incomplete)
+        counts["retired" if verdict.kind in RETIRED_KINDS else action] += 1
+        log.refresh()
+
+    def handle(msg_id: str, sleep_seconds: float, re_review: bool) -> None:
+        request = service.users().messages().get(userId="me", id=msg_id, format="full")
+        msg = execute_gmail_request(request, label=f"messages.get {msg_id}", max_retries=args.max_retries, base_sleep=args.backoff_seconds)
+        if sleep_seconds:
+            time.sleep(sleep_seconds)
+        payload = msg.get("payload", {})
+        headers = get_headers(payload)
+        direction = "Outgoing" if "SENT" in (msg.get("labelIds") or []) else direction_from_headers(headers)
+        if args.direction != "all" and direction.lower() != args.direction:
+            counts["skipped_other"] += 1
+            return
+        html_body, _, body = message_content(payload)
+        subject, sender, to = headers.get("subject", ""), headers.get("from", ""), headers.get("to", "")
+        contact = to if direction == "Outgoing" else sender
+        thread_id = msg.get("threadId", "")
+        dt = email_datetime(headers)
+        logged = log.entry(msg_id, dt)
+        logged_app = by_id.get(logged[0]) if logged else None
+
+        def retire(kind: str, reason: str) -> None:
+            print(f"RETIRE {logged_app['id']} | {logged_app['company']} | {logged[1]} -> {kind} | {subject} | {reason}")
+            if not read_only:
+                pdf = log.pdf_for(logged_app, msg_id, dt, subject, direction) or Path("")
+                record(logged_app, dt, direction, contact, subject, Classification(kind, 0.95, reason), pdf, msg_id)
+
+        if direction == "Incoming" and is_bulk_mail(sender, subject, body, headers):
+            if logged_app:
+                retire(NOT_JOB_MAIL, "Newsletter or notification that only mentions the employer.")
+                if thread_map.get(thread_id) == logged_app["id"] and not read_only:
+                    del thread_map[thread_id]
+                    save_state()
+            else:
+                counts["unmatched"] += 1
+            return
+
+        app = choose_application(apps, subject, body, f"{sender} {to}", thread_id, thread_map, dt)
+        if logged_app and app is not logged_app:
+            strong = app and application_score(app, subject, body, f"{sender} {to}", "", {}, dt) >= 105
+            if strong:
+                retire(MOVED, f"Names the role or requisition of {app['id']}.")
+            else:
+                app = logged_app
+        if not app:
+            counts["unmatched"] += 1
+            return
+
+        verdict = classify(subject, body, sender)
+        if direction == "Outgoing" and verdict.kind not in ("Withdrawal", "Follow-up", "Recruiter Outreach", "Scheduling", "Interview Invite"):
+            if logged and logged[1] in ("Assessment", "Rejection", "Offer"):
+                verdict = Classification("Follow-up", 0.86, "Sent by the candidate.")
+            elif verdict.kind != "Other":
+                verdict = Classification("Follow-up", 0.78, "Sent by the candidate.")
+        incomplete = is_incomplete_application(subject, body)
+        if is_administrative_account_email(subject, body) or is_non_substantive_recruiting_email(subject, body):
+            print(f"SKIP ADMIN {app['id']} | {app['company']} | {subject}")
+            mark_processed(msg_id)
+            return
+        if verdict.kind == "Other":
+            counts["skipped_other"] += 1
+            if not re_review:
+                print(f"SKIP OTHER {app['id']} | {app['company']} | {direction} | {subject} | {verdict.reason}")
+            if args.mark_other_processed:
+                mark_processed(msg_id)
+            return
+        if re_review and log.is_current(app, msg_id, dt, subject, direction, verdict.kind, incomplete):
+            counts["unchanged"] += 1
+            return
+        counts["matched"] += 1
+        print(f"MATCH {app['id']} | {app['company']} | {verdict.kind} | {direction} | {subject} | {verdict.reason}")
+        if args.dry_run:
+            return
+        if args.defer_writes:
+            if all(p.get("gmail_id") != msg_id for p in pending):
+                pending.append({"gmail_id": msg_id, "error": "Deferred: workbook open in Excel.", "ts": datetime.now().isoformat()})
+                save_json(PENDING_FILE, pending)
+            return
+        app["folder"].mkdir(parents=True, exist_ok=True)
+        pdf_path = log.pdf_for(app, msg_id, dt, subject, direction)
+        if pdf_path is None:
+            pdf_path = unique_pdf_path(app["folder"], dt, verdict.kind, direction)
+            render_pdf(html_body, headers, pdf_path, msg_id, verdict)
+        record(app, dt, direction, contact, subject, verdict, pdf_path, msg_id, incomplete)
+        thread_map[thread_id] = app["id"]
+        mark_processed(msg_id)
+
+    def attempt(msg_id: str, sleep_seconds: float, re_review: bool) -> bool:
+        nonlocal pending
+        gone = False
+        try:
+            handle(msg_id, sleep_seconds, re_review)
+        except Exception as exc:
+            gone = isinstance(exc, HttpError) and getattr(exc.resp, "status", None) in (404, "404")
+            print(f"{'GONE' if gone else 'ERROR'} {msg_id}: {exc}")
+            if not gone:
+                counts["errors"] += 1
+                if not read_only and all(p.get("gmail_id") != msg_id for p in pending):
+                    pending.append({"gmail_id": msg_id, "error": str(exc)[:300], "ts": datetime.now().isoformat()})
+                    save_json(PENDING_FILE, pending)
+                return False
+        if not read_only and any(p.get("gmail_id") == msg_id for p in pending):
+            pending = [p for p in pending if p.get("gmail_id") != msg_id]
+            save_json(PENDING_FILE, pending)
+        return True
+
+    seen: set[str] = set()
+    if catch_up:
+        # Task Scheduler stops the watcher after 30 minutes, so long reviews resume next run.
+        deadline = time.monotonic() + args.catch_up_minutes * 60
+        failed = 0
+        for n, msg_id in enumerate(catch_up, 1):
+            if time.monotonic() > deadline and not args.dry_run:
+                print(f"Re-review paused after {n - 1} of {len(catch_up)}; it resumes on the next run.")
+                break
+            if attempt(msg_id, min(args.sleep_seconds, 0.25), True):
+                seen.add(msg_id)
+                reviewed_ids.add(msg_id)
+            else:
+                failed += 1
+            if n % 25 == 0 and not read_only:
+                save_json(REVIEW_FILE, {**review, "reviewed": sorted(reviewed_ids)})
+        else:
+            review["complete"] = failed == 0
+        if not read_only:
+            # The ID list only matters while a review is unfinished.
+            save_json(REVIEW_FILE, {**review, "reviewed": [] if review["complete"] else sorted(reviewed_ids)})
+    elif not review["complete"] and not read_only and not (args.message_id or args.query or args.limit):
+        save_json(REVIEW_FILE, {**review, "complete": True, "reviewed": []})
+
+    for msg_id in current:
+        if msg_id in seen:
+            continue
+        if msg_id in processed and not args.reprocess:
+            counts["skipped_processed"] += 1
+            continue
+        attempt(msg_id, args.sleep_seconds, args.reprocess)
+
+    print("Done: " + "; ".join(f"{k.replace('_', ' ')} {v}" for k, v in counts.items()) + ".")
 
 
 def main(argv=None):
@@ -1078,7 +789,9 @@ def main(argv=None):
     parser.add_argument("--query", default="", help="Override Gmail query. Example: 'in:anywhere after:2026/08/01 -category:promotions'")
     parser.add_argument("--message-id", default="", help="Process one Gmail message ID.")
     parser.add_argument("--dry-run", action="store_true", help="Match/classify but do not save PDFs or update Excel/state.")
-    parser.add_argument("--reprocess", action="store_true", help="Process messages even if already listed in gmail_processed.json; duplicate-safe update/insert.")
+    parser.add_argument("--defer-writes", action="store_true", help="Queue matches without touching the workbook; for use while it is open in Excel.")
+    parser.add_argument("--catch-up-minutes", type=float, default=14.0, help="Longest time one run spends re-reviewing older mail after a rules change. Default 14.")
+    parser.add_argument("--reprocess", "--reconcile-processed", action="store_true", help="Process messages even if already listed in gmail_processed.json; duplicate-safe update/insert.")
     parser.add_argument("--mark-other-processed", action="store_true", help="In apply mode, mark matched Other emails processed. Off by default.")
     parser.add_argument("--limit", type=int, default=0, help="Maximum number of candidate messages to fetch/process. Default 0 = no explicit limit.")
     parser.add_argument("--page-size", type=int, default=25, help="Gmail list page size. Smaller values reduce burst quota risk. Default 25; max 100.")
