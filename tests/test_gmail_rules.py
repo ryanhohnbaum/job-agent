@@ -40,6 +40,7 @@ class Classify(unittest.TestCase):
             "We were impressed but have selected another candidate whose skills more closely align with the role.",
             "Unfortunately, we are looking for candidates with skills that are more closely aligned to the job.",
             "There was significant interest and we've decided not move forward with your application.",
+            "Unfortunately, we do not believe that we have a position available that best matches your experience.",
             "Unfortunately, we won't be able to invite you to the next round of our hiring process.",
         ):
             self.assertEqual(kind(body), "Rejection", body)
@@ -62,6 +63,14 @@ class Classify(unittest.TestCase):
     def test_resume_review_is_a_receipt(self):
         self.assertEqual(kind("Thanks for your interest! Your resume will be reviewed by the team.", "Thanks"),
                          "Application Confirmation")
+
+    def test_courtesy_wording_alone_never_rejects(self):
+        self.assertEqual(kind("Join our Talent Community. We wish you the best of luck with your job search!", "Thank you for your interest"), "Follow-up")
+
+    def test_surveys_and_profile_notices(self):
+        self.assertTrue(rules.is_non_substantive_recruiting_email("Share Your Interview Feedback", "Talent acquisition team"))
+        self.assertTrue(rules.is_non_substantive_recruiting_email("How was your Acme recruiting experience?", "recruiting team"))
+        self.assertTrue(rules.is_administrative_account_email("Access your Acme applicant profile", "Talent Acquisition Team"))
 
     def test_closed_positions(self):
         self.assertEqual(kind("We appreciate you applying, however, we have filled the position."), rules.POSITION_CLOSED)
@@ -87,6 +96,8 @@ class BulkMail(unittest.TestCase):
     def test_personal_mail_with_unsubscribe_footer(self):
         for sender, body in (
             ("acme@myworkday.com", "We regret to inform you. Unsubscribe"),
+            ("notices@workday.acme.com", "We have decided to move forward with other candidates. Unsubscribe"),
+            ("notices@acme.com", "Thank you for the effort you put into applying for the Director position. Unsubscribe"),
             ("no-reply@acme.com", "Thank you for your application to Acme! Unsubscribe"),
             ("hr@acme.com", "Acme would like to schedule an interview with you! Unsubscribe"),
         ):
@@ -111,6 +122,17 @@ class Matching(unittest.TestCase):
     def test_shared_role_prefix_prefers_the_named_employer(self):
         apps = [app("A1", "Acme", "Director, AI Transformation"), app("A2", "Globex", "Director, AI Transformation & Enablement")]
         self.assertEqual(choose(apps, "Your application for Director, AI Transformation & Enablement at Globex", "", "hr@globex.com"), "A2")
+
+
+    def test_employer_domain(self):
+        self.assertEqual(choose([app(company="Acme-Digital")], "Thank you for applying", "your application", "jobs@mail.acme.com"), "A1")
+        self.assertIsNone(choose([app(company="Acme-Digital")], "Thank you for applying", "your application", "jobs@other.com"))
+
+    def test_parent_company_sender(self):
+        apps = [app("A1", "Parent", "Head of Data"), app("A2", "Parent", "Head of Sales"),
+                app("A3", "Subsidiary", "Executive Director, Medical Business Innovation")]
+        self.assertEqual(choose(apps, "Thank you for your application",
+                                "applying to Executive Director, Medical Business Innovation", "hr@parent.com"), "A3")
 
 
 class Status(unittest.TestCase):

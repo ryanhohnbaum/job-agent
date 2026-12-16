@@ -95,7 +95,9 @@ def message_content(payload: dict) -> tuple[str, str, str]:
             html_body = decoded
         elif mime == "text/plain" and not text_body:
             text_body = decoded
-    visible = text_body.strip() or strip_tags(html_body)
+    # Some senders put HTML in the plain-text part.
+    plain = strip_tags(text_body) if re.search(r"(?i)&nbsp;|</?(?:p|td|span|div|br)\b", text_body) else text_body.strip()
+    visible = plain or strip_tags(html_body)
     if not html_body:
         escaped = html_lib.escape(text_body or "")
         html_body = f"<pre style='white-space:pre-wrap;font-family:Segoe UI,Arial,sans-serif'>{escaped}</pre>"
@@ -669,7 +671,10 @@ def process_messages(args) -> None:
                 pdf = log.pdf_for(logged_app, msg_id, dt, subject, direction) or Path("")
                 record(logged_app, dt, direction, contact, subject, Classification(kind, 0.95, reason), pdf, msg_id)
 
-        if direction == "Incoming" and is_bulk_mail(sender, subject, body, headers):
+        verdict = classify(subject, body, sender)
+        # A logged outcome that still reads the same way is real, whatever its headers say.
+        confirmed = logged and logged[1] == verdict.kind and verdict.confidence >= RELABEL_CONFIDENCE
+        if direction == "Incoming" and not confirmed and is_bulk_mail(sender, subject, body, headers):
             if logged_app:
                 retire(NOT_JOB_MAIL, "Newsletter or notification that only mentions the employer.")
                 if thread_map.get(thread_id) == logged_app["id"] and not read_only:
@@ -690,7 +695,6 @@ def process_messages(args) -> None:
             counts["unmatched"] += 1
             return
 
-        verdict = classify(subject, body, sender)
         if direction == "Outgoing" and verdict.kind not in ("Withdrawal", "Follow-up", "Recruiter Outreach", "Scheduling", "Interview Invite"):
             if logged and logged[1] in ("Assessment", "Rejection", "Offer"):
                 verdict = Classification("Follow-up", 0.86, "Sent by the candidate.")

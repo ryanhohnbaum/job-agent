@@ -100,9 +100,11 @@ _REJECTION = [re.compile(p) for p in (
     r"\b(?:regret to inform|regretfully)\b",
     r"\b(?:was|were|been) (?:unsuccessful|not successful)\b|\bnot been successful\b",
     r"\bopportunity didn t work out\b",
+    r"\b(?:do not|don t) (?:\w+ ){0,4}?have an? (?:position|role|opening)\b",
 )]
 
-# Courtesy lines that close most rejections but also appear in receipts.
+# Courtesy lines that close most rejections but also receipts and marketing. Never enough to
+# reject on their own; they only flag the message for a person to read.
 _SOFT_REJECTION = [re.compile(p) for p in (
     r"\bkeep your (?:resume|details|profile|information) on file\b",
     r"\bwish you (?:\w+ ){0,5}?(?:in|with) your (?:job )?search\b",
@@ -252,11 +254,11 @@ def classify(subject: str, body: str, sender: str = "") -> Classification:
     # Receipts often explain that a recruiter screen comes next; only a request counts then.
     if hit and (not thanks or _find([x for x in sents if hit in x], [_ASKS_TO_MEET])):
         return Classification("Screening Request", 0.88, f"Contains screening signal: '{hit}'.")
-    hit = _find(sents, _SOFT_REJECTION)
-    if hit:
-        return Classification("Rejection", 0.88, f"Closes the application without acknowledging receipt: '{hit}'.")
     if thanks:
         return Classification("Application Confirmation", 0.88, f"Acknowledges an application: '{thanks}'.")
+    hit = _find(sents, _SOFT_REJECTION)
+    if hit:
+        return Classification("Follow-up", 0.60, f"REVIEW: may be a rejection, only courtesy wording found: '{hit}'.")
     if is_ats_sender(sender) and re.search(r"\byour interest in\b", norm(subject)):
         return Classification("Application Confirmation", 0.86, "Applicant-system status message with no stronger outcome.")
     hit = _find(sents, _FOLLOW_UP, allow_conditional=True)
@@ -276,12 +278,13 @@ def is_administrative_account_email(subject: str, body: str) -> bool:
         return False
     return bool(re.search(
         r"\b(?:verify|activate) (?:your )?(?:candidate |email )?(?:account|email|address)\b|\bcandidate account verification\b"
-        r"|\b(?:set|reset) your password\b", norm(f"{subject} {body}")))
+        r"|\b(?:set|reset) your password\b|\baccess your (?:\w+ )?(?:applicant|candidate) profile\b", norm(f"{subject} {body}")))
 
 
 def is_non_substantive_recruiting_email(subject: str, body: str) -> bool:
     return bool(re.search(
-        r"\bhow was your recruiting experience\b|\b(?:candidate|recruiting) experience survey\b|\btake our candidate survey\b"
+        r"\bhow was your (?:\w+ )?(?:recruiting|interview|candidate) experience\b|\bshare your interview feedback\b"
+        r"|\brate your (?:\w+ ){0,3}?experiences?\b|\b(?:candidate|recruiting) experience survey\b|\btake our candidate survey\b"
         r"|\b(?:about|feedback on) your recruiting experience\b", norm(f"{subject} {body}")))
 
 
@@ -299,13 +302,14 @@ ATS_DOMAINS = (
 )
 _SOCIAL_SENDERS = ("invitations@linkedin.com", "jobalerts-noreply@linkedin.com", "news@linkedin.com", "newsletters-noreply@linkedin.com")
 _PERSONAL_APPLICATION = re.compile(
-    r"\byour (?:\w+ ){0,3}?(?:application|candidacy)\b|\b(?:you applied|for applying|to apply (?:for|to))\b|\byour interest in\b"
+    r"\byour (?:\w+ ){0,3}?(?:application|candidacy)\b|\b(?:you applied|for applying|applying for the|to apply (?:for|to))\b|\byour interest in\b"
     r"|\byour (?:\w+ )?interview\b|\binterview with you\b"
 )
 
 
 def is_ats_sender(sender: str) -> bool:
-    return any(d in str(sender or "").lower() for d in ATS_DOMAINS)
+    sender_l = str(sender or "").lower()
+    return any(d in sender_l for d in ATS_DOMAINS) or "@workday." in sender_l
 
 
 def is_bulk_mail(sender: str, subject: str, body: str, headers: dict[str, str] | None = None) -> bool:
@@ -348,6 +352,10 @@ def _has_phrase(phrase_n: str, text_n: str) -> bool:
 def company_identity_match(app: dict, subject: str, participants: str) -> bool:
     company = norm(app["company"])
     if _has_phrase(company, norm(participants)) or _has_phrase(company, norm(subject)):
+        return True
+    # "Acme-Digital" writing from acme.com.
+    domains = re.findall(r"@(?:[\w-]+\.)*([\w-]+)\.[a-z]{2,}\b", str(participants or "").lower())
+    if company and company.split()[0] in domains:
         return True
     compact = compact_norm(app["company"])
     return len(compact) >= 5 and compact in compact_norm(participants)
@@ -397,7 +405,8 @@ def application_score(app: dict, subject: str, body: str, participants: str, thr
         return 105
     if in_thread:
         return 100
-    if _has_phrase(role, norm(subject)) and job_context:
+    # A parent company may write on an employer's behalf, so a long exact title is enough.
+    if job_context and (_has_phrase(role, norm(subject)) or (len(role.split()) >= 5 and _has_phrase(role, text_n))):
         return 92
     if employer and job_context:
         return 80
