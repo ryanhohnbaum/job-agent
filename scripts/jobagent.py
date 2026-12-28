@@ -6,7 +6,10 @@
   python jobagent.py tracker <check-duplicate|create|mark-applied|move-applied|refresh-launchers|set-status|queue|log-search> ...
   python jobagent.py resume <build|dump|apply|check> ...
   python jobagent.py cover-letter <build|check> ...
+  python jobagent.py bank <scan|sources|validate|stats|show|set-status> ...
   python jobagent.py capture-posting <url> <out.pdf>
+  python jobagent.py contacts <add|list|update|pattern|guess|network|link|network-add> ...
+  python jobagent.py sweep <run|status|check|queue|scored|test-alert> ...
   python jobagent.py gmail-auth | gmail-scan [--days 14] [--dry-run]
 
 The workspace is found via $JOB_AGENT_ROOT or by walking up from the current folder to Config/profile.yaml.
@@ -27,7 +30,10 @@ ROUTES = {
     "tracker": ("tracker", "main"),
     "resume": ("resume", "main"),
     "cover-letter": ("cover_letter", "main"),
+    "bank": ("bank", "main"),
     "capture-posting": ("capture_posting", "main"),
+    "contacts": ("contacts", "main"),
+    "sweep": ("sweep.sweep", "main"),
     "gmail-auth": ("gmail_auth", "main"),
     "gmail-scan": ("gmail_archive", "main"),
 }
@@ -90,10 +96,12 @@ def main() -> None:
     module_name, func = ROUTES[cmd]
     module = importlib.import_module(module_name)
     try:
-        getattr(module, func)(rest)
+        code = getattr(module, func)(rest)
     except (RuntimeError, FileNotFoundError, ValueError, KeyError, IndexError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         sys.exit(1)
+    if isinstance(code, int):
+        sys.exit(code)
 
 
 if __name__ == "__main__":

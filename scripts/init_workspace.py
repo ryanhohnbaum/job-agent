@@ -30,7 +30,8 @@ def main(argv=None) -> None:
     args = parser.parse_args(argv)
 
     root = Path(args.root).expanduser().resolve()
-    for sub in ("Applications", "Templates", "Config", "Backups", "Logs"):
+    for sub in ("Applications", "Templates", "Config", "Backups", "Logs", "Evidence",
+                "Config/experience_bank/entries", "Config/experience_bank/_text"):
         (root / sub).mkdir(parents=True, exist_ok=True)
 
     book = root / "Job_Search_Log.xlsx"
@@ -50,13 +51,24 @@ def main(argv=None) -> None:
         wb.save(book)
         print(f"CREATED tracker: {book}")
 
-    for name in ("profile.yaml", "search_rules.yaml"):
+    for name in ("profile.yaml", "search_rules.yaml", "sweep_sources.yaml", "sweep_settings.yaml"):
         dest = root / "Config" / name
         if dest.exists():
             print(f"KEPT existing config: {dest}")
         else:
             shutil.copy2(PLUGIN_ROOT / "templates" / f"{name}.template", dest)
             print(f"CREATED config: {dest}")
+
+    evidence_readme = root / "Evidence" / "README.md"
+    if not evidence_readme.exists():
+        evidence_readme.write_text(
+            "# Evidence\n\nDrop your own documents here, in any folders: old resumes, annual reviews, quarterly\n"
+            "summaries, brag docs, performance self-assessments, project write-ups. Types: .docx .pdf .md .txt .csv\n"
+            ".xlsx .pptx. Convert .doc/.rtf/.pages first, and use text-based PDFs (scans are flagged).\n\n"
+            "Then ask Claude to build your experience bank (the jobagent-bank skill). Nothing here is uploaded or\n"
+            "committed. Reviews often contain ratings, pay, and other people's feedback: those are never copied into the bank.\n",
+            encoding="utf-8")
+        print(f"CREATED evidence folder guide: {evidence_readme}")
 
     extra = root / "Config" / "extra_facts.md"
     if extra.exists():

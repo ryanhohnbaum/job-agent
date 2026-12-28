@@ -18,6 +18,19 @@ python "${CLAUDE_PLUGIN_ROOT}/scripts/jobagent.py" resume <dump|apply|check> ...
 - The job posting (text or URL), plus company, exact title, and requisition ID.
 - `Config/profile.yaml` (master path, page count, `truth_boundary`), the master docx in `Templates/`, and `Config/extra_facts.md` if present.
 
+## Tailoring from the experience bank
+
+If `Config/experience_bank/entries/` exists, run `bank validate`, then select bullets from the `confirmed` entries first. Confirmed entries are a factual source equal to the master for accomplishments, skills, and scope. The master still controls employers, titles, dates, education, and layout. If two sources disagree, ask the user.
+
+- Rank each employer's confirmed entries against the posting's main requirements and cover the top ones first. Never use two entries that say the same thing.
+- Rewrite each bullet in the posting's language wherever it fairly describes the work. Copying entries unchanged is not tailoring.
+- Keep the core of each claim: what was done, the level of ownership (led, supported, or advised), dates, numbers, and scope.
+- Follow each entry's `restrictions` field.
+- Do not copy phrases of five or more words from the posting.
+- Check the top third of page one: the target role, the strongest fit, and one result should be obvious at a glance.
+
+In the rules below, "the master" includes confirmed bank entries.
+
 ## What you may change
 
 - The headline

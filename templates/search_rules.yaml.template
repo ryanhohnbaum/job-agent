@@ -40,3 +40,18 @@ deal_breakers: []                 # anything else, in plain language
 verification:
   require_official_employer_or_ats_page: true   # aggregators are for discovery only
   allow_recruiter_direct_evidence: true
+
+# A second set of roles searched in their own right, with no level word needed.
+keyword_lane:
+  keywords: []                    # e.g. ["scrum master", "agile coach"]
+  minimum_posted_pay_top_usd: 0   # skip only when a posted range tops out below this
+
+# Used by the career-site sweep to decide what is worth reading. Not a fit score.
+# A trailing * matches any ending: "operat*" covers operations and operating.
+sweep:
+  core_keywords: []               # title words that are clearly your work, e.g. ["transformation", "change management"]
+  related_keywords: []            # title words that might be, e.g. ["strateg*", "operat*", "program*"]
+  quieter_keywords: []            # list, do not alert, outside priority employers, e.g. ["sales", "marketing"]
+  themes: {}                      # for bland titles, read the description for these, e.g.
+    # AI: ["AI", "artificial intelligence"]
+    # Change: ["change management", "adoption"]

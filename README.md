@@ -7,7 +7,10 @@ A job-search assistant that runs inside [Claude Code](https://claude.com/claude-
 ## What you get
 
 - **Setup interview** that captures your target roles, location, pay, and deal-breakers
-- **Daily search** that checks employer career pages, screens out duplicates, and scores each role against your criteria
+- **Career-site sweep** that reads the employers you choose directly, at wake and hourly, so new roles surface the day they post
+- **Daily search** that checks employer career pages, screens out duplicates, and scores each role against your criteria, with no high score without evidence
+- **Resume Q&A** that asks about the weakest requirements so each resume gets stronger, and **outreach drafts** you send yourself
+- **Experience bank** built from your own old resumes, annual reviews, and quarterly summaries. Every entry cites a verbatim quote from your documents, ratings and pay are never copied, and only entries you confirm are used for tailoring
 - **Tailored resume per role** that reorders and re-emphasizes what is already true about you, and never invents anything
 - **One-page cover letter per role**, checked in code for length and formatting, with an honest note on real gaps
 - **Application folders** with the tailored resume, cover letter, the apply link, and a saved copy of the posting. Folders move into `Applied/` once you mark them submitted, and each has a double-click "Mark Applied" file
@@ -64,6 +67,7 @@ Talk to it in plain language. These all work:
 | Say | What happens |
 |---|---|
 | "Run my job search" | Runs a full search cycle and prepares any strong matches |
+| "Score the new finds" | A quick afternoon pass that only scores |
 | "What should I apply to?" | Shows your queue sorted by fit |
 | "Tailor my resume for this job: `<link>`" | Makes a tailored resume for one role you found yourself |
 | "I applied to Acme" | Marks it Applied |
@@ -76,6 +80,7 @@ Talk to it in plain language. These all work:
 | Skill | Purpose |
 |---|---|
 | `jobagent-setup` | One-time interview, resume intake, workspace creation |
+| `jobagent-bank` | Build the experience bank from your own documents |
 | `jobagent-search` | Discover, verify, dedupe, score, and prepare roles |
 | `jobagent-tailor` | Truthful resume tailoring with render verification |
 | `jobagent-track` | Queue, mark applied, statuses, duplicate checks |
@@ -117,8 +122,9 @@ python "<plugin folder>/scripts/jobagent.py" doctor
 ## Development
 
 ```
-scripts/        Python helpers (tracker, resume build/edit/check, posting capture, Gmail)
-skills/         The five skills
+scripts/        Python helpers (tracker, resume build/edit/check, experience bank, contacts, posting capture, Gmail)
+scripts/sweep/  Career-site sweep, with offline tests
+skills/         The six skills
 templates/      Starter config copied into each new workspace
 examples/       A fictional resume spec used by tests and by the setup skill
 ```
@@ -128,6 +134,8 @@ examples/       A fictional resume spec used by tests and by the setup skill
 ## Credits
 
 Created by [Ryan Hohnbaum](https://github.com/ryanhohnbaum).
+
+The evidence-capped scoring and the Reframe, Confirm, or Create gap sorting are adapted from Ollie Happy's [job hunt skills](https://github.com/oliverhappy-ops/marty-os) (CC BY 4.0).
 
 ## License
 
