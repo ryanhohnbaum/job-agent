@@ -26,7 +26,11 @@ You prepare; the user applies. Never fill employer form fields, create employer 
 
 ## Step 1: Discover
 
-Build searches from the rules: target titles and functions, levels, location and remote settings, preferred industries. Run several varied queries; do not rely on one phrasing. Useful sources, best first:
+**Career-site sweep first.** If `Config/sweep_sources.yaml` lists any employer, run `sweep run`, `sweep status`, then `sweep queue`. It reads employer career sites directly and writes unscored matches, with their descriptions, to `Sweep/out/TO_SCORE.json`. Report any site it could not read. Score every role in `to_score`; roles under `waiting` already scored high and still need preparing.
+
+After scoring, record the results so they are not queued again: write `[{"url": "...", "score": 8.2, "note": "..."}]` to a file and run `sweep scored <file>`. Record only roles you actually read. A score at or above `scored_popup_at` pops up a notification.
+
+Then search beyond the sweep. Build searches from the rules: target titles and functions, levels, location and remote settings, preferred industries. Run several varied queries; do not rely on one phrasing. Useful sources, best first:
 
 - **Employer career sites and ATS boards.** Many expose public JSON, which is faster and more reliable than scraped pages:
   - Greenhouse: `https://boards-api.greenhouse.io/v1/boards/<company>/jobs?content=true`
@@ -70,6 +74,29 @@ Compensation: if only base is disclosed, report the base and say total cannot be
 
 Select roles at or above `minimum_fit_score`. Never round up to reach the threshold.
 
+### No evidence, no high score
+
+Before giving any score at or above the threshold:
+
+1. List the posting's 5 to 8 main requirements, and mark each must-have or preferred. Do this from the posting alone, before looking at the user's experience.
+2. Score each 0 to 5 and name the evidence: a confirmed experience bank entry or a master resume line.
+3. A requirement with no evidence cannot score above 2.
+4. If any must-have scores 2 or lower, the overall score cannot exceed 7.9. Name that requirement in the score note.
+
+### Sort every gap
+
+For each requirement scoring 3 or lower, choose one:
+
+- **Reframe:** the evidence exists but the resume hides or undersells it. Fix the resume.
+- **Confirm:** it may well be true, but nothing confirmed supports it. Ask the user.
+- **Create:** the user has not done it, and a small piece of proof would help, such as a short write-up or a demo. Suggest it with a rough effort. It never goes on a resume until it exists.
+
+These two rules are adapted from Ollie Happy's job hunt skills (github.com/oliverhappy-ops/marty-os, CC BY 4.0).
+
+### Near matches
+
+For a role with real gaps that more context could close (including scores from 7.0 up to the threshold), ask a few questions about that posting's requirements only. Save the answers, in the user's words, under `Evidence/Interviews/`, propose experience bank entries with the `jobagent-bank` skill, and use only what the user confirms. Then rescore.
+
 ## Step 5: Tailor and prepare each selected role
 
 For each selected role:
@@ -89,6 +116,20 @@ tracker create --company "<Company>" --role "<Title>" --reqid "<ReqID>" --url "<
 4. If Playwright is installed, save posting evidence into the new folder:
    `capture-posting "<official URL>" "<application folder>/Job_Posting.pdf"`. If that fails or Playwright is missing, say so; do not substitute reconstructed text.
 
+4a. **Resume Q&A.** Write `Resume_QA.md` in the application folder: a table of requirements (must-have or preferred, evidence, score, and Reframe, Confirm, or Create for gaps) and 2 to 5 questions about the weakest ones, must-haves first. Ask them in chat, naming the role. The draft is usable without answers. When the user answers, save their words, propose bank entries, use only what they confirm, and revise the resume.
+5. **Outreach drafts** (see the next section).
+
+## Outreach research (drafts only)
+
+The agent never sends, posts, or connects with anyone.
+
+1. Note the team, any named recruiter or manager, and the reporting line from the posting.
+2. Search public sources only. Never log in to LinkedIn or automate its pages to find people.
+3. If Gmail access is set up, search it read-only for people the user already knows at the company's domain, and check `contacts network --company "..."`.
+4. `contacts link --company "..."` prints a LinkedIn search link for the user to open themselves. When they paste names back, rank them and let the user choose whom to contact.
+5. Label each contact `Confirmed` (a primary page names them), `Likely`, or `Guess`, and say where each email came from. Never invent a name, title, or address. `contacts guess` candidates are unverified; do not send test messages.
+6. Write `Outreach_Draft.md` with up to two drafts under about 110 words each, using only confirmed facts, and record people with `contacts add`. Record `Sent` only after the user says they sent it.
+
 ## Step 6: Log and report
 
 Log the run: `tracker log-search --source "<what you searched>" --reviewed N --qualified N --started N`.
@@ -101,6 +142,14 @@ Report in this shape, for each prepared role:
 - Fit score, two-sentence rationale, material gaps
 
 Then list: roles rejected for duplicates, roles skipped as unverified, near-misses just under the threshold (title and score only), and anything blocked. End with the handoff: "Your applications are ready. Open each folder's `Apply.url`, apply yourself, and tell me when each one is submitted."
+
+## New role types
+
+When strong roles share a kind of work or title the rules do not name, give examples and the exact phrase to add to `target.titles_and_functions`. Add it only after the user approves.
+
+## Afternoon scoring pass
+
+A lighter second run so new finds do not wait overnight. Run `sweep run`, `sweep queue`, score every role, record the scores with `sweep scored`, and report each strong role in a line. Do not prepare resumes or add tracker rows unless the user asks.
 
 ## Scheduling (optional)
 

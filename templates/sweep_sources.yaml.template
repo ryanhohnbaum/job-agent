@@ -1,0 +1,14 @@
+# Career sites the sweep reads. Replace the examples with employers you care about.
+# priority: true means read first, alert loudly on failure, and pop up before scoring.
+
+workday: []
+  # From https://<tenant>.wd<N>.myworkdayjobs.com/<site>
+  # - {name: "Example Co", tenant: exampleco, wd: wd5, site: Careers, priority: true}
+
+sitemap: []
+  # Any career site whose public sitemap lists its job pages.
+
+greenhouse: []      # board names, e.g. [examplecompany]
+ashby: []
+lever: []
+smartrecruiters: []

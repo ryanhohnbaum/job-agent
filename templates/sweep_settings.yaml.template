@@ -1,0 +1,19 @@
+schedule:
+  day_starts_hour: 3       # each site is read once per day; the first run after this hour reads them all
+  stale_hours: 30          # alarm when any site has not been read successfully for this long
+
+# On a source's first successful read, only postings this recent are pushed.
+first_read_alert_days: 7
+
+# Popups before scoring: "priority" (priority employers only) or "all".
+instant_popups: priority
+# Popup for any role scored this high or higher. Remove to turn off.
+scored_popup_at: 8.0
+
+alerts:
+  toast:   {enabled: true}     # Windows notifications
+  ntfy:    {enabled: false, topic: "", server: "https://ntfy.sh"}
+  email:   {enabled: false, host: smtp.gmail.com, port: 465, user: "", to: "", password_env: JOBSWEEP_SMTP_PASSWORD}
+
+# Optional outside "are you alive" monitor, pinged after each good run. Off when empty.
+heartbeat_url: ""

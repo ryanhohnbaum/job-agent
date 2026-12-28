@@ -100,3 +100,7 @@ Edit `Config/profile.yaml` and `Config/search_rules.yaml` with the answers. Keep
 5. Mention the optional Gmail skill in one sentence; do not push it.
 
 Offer to run the first search immediately.
+
+## Optional: career-site sweep
+
+Setup also creates `Config/sweep_sources.yaml` and `Config/sweep_settings.yaml`. To use the sweep, ask which employers the user cares most about, add their career sites to the sources file (mark the top few `priority: true`), and fill the `sweep` keywords in `Config/search_rules.yaml` with them. Run `sweep run --quiet` once and review the matches together. On Windows, offer `scripts/sweep/register_task.ps1`, and register it only after they agree.
