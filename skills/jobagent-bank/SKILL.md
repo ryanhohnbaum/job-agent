@@ -79,6 +79,16 @@ bank set-status --ids d --status rejected
 
 If the user edits a claim, change the entry, rerun `bank validate`, and then confirm. Resolve any open conflicts with them before confirming either side.
 
+## Adding interview answers
+
+The bank grows from the short interviews run by `jobagent-search` (resume Q&A and near matches), or whenever the user tells you about work no document shows.
+
+1. Save their answer word for word to `Evidence/Interviews/YYYY-MM-DD_<topic>.md`.
+2. `bank scan`, then `bank set-type --file Interviews/<file> --type quarterly_summary`, so it carries the `self_reported` tier.
+3. Propose new or updated entries that quote that file, run `bank validate`, and ask the user to confirm as in Step 4.
+
+Check for an existing entry first, and add the new source to it rather than duplicating it.
+
 ## Step 5: Report
 
 `bank stats` and `bank validate`. Tell the user how many entries are confirmed, how many are still proposed, how many conflicts are open, and what documents remain unprocessed. Offer to continue with the next employer.

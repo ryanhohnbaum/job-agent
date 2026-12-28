@@ -62,6 +62,23 @@ A sweep popup means a new posting passed the filter, not that it fits. Fit is de
 
 The sweep is optional. Turn it on during setup; see [scripts/sweep/README.md](scripts/sweep/README.md). Scheduling on wake is automated for Windows only.
 
+## The experience bank grows as you use it
+
+A master resume holds only what fit on the page. The experience bank holds everything you can back up, so each role can be answered with your most relevant work.
+
+1. **Start with documents.** Put old resumes, reviews, quarterly summaries, and project notes in `Evidence/`. Claude proposes entries, each with a word-for-word quote from a file.
+2. **Short interviews fill the gaps.** When a posting asks for something your entries do not show, Claude asks a few questions about that requirement. Rough notes are fine.
+3. **Your answers become evidence.** They are saved in your own words under `Evidence/Interviews/`, turned into proposed entries, and used only after you confirm them.
+4. **Later roles benefit.** A confirmed entry is available to every future score and resume, so you answer each question once and the gaps shrink over time.
+
+```
+ Documents ──┐
+             ├─▶ Proposed entries ─▶ You confirm ─▶ Experience bank ─▶ Scoring and resumes
+ Interviews ─┘                                                              │
+     ▲                                                                      │
+     └────────────── questions about the weakest requirements ──────────────┘
+```
+
 ## What is automatic and what needs you
 
 | Step | Who does it |
