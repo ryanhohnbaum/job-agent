@@ -8,7 +8,7 @@
     {
       "name": "job-agent",
       "source": "./",
-      "description": "Job-search assistant: guided setup, verified role discovery, truthful resume tailoring, and an application tracker. You always submit applications yourself."
+      "description": "Job-search assistant: guided setup, career-site sweep, evidence-based scoring, truthful resume tailoring, and an application tracker. You always submit applications yourself."
     }
   ]
 }

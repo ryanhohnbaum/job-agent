@@ -33,14 +33,34 @@ Then say: **"Set up job agent."**
 ## How it works
 
 ```
-   Setup (once)          Search (daily or on demand)                 You                    Afterward
- ┌─────────────┐   ┌────────────────────────────────────┐   ┌───────────────────┐   ┌────────────────┐
- │ Interview   │   │ Find roles → verify on employer    │   │ Open Apply.url    │   │ Tell it you    │
- │ Upload      │──▶│ page → skip duplicates → score →   │──▶│ Upload resume     │──▶│ applied; it    │
- │ resume      │   │ tailor resume → make folder        │   │ Answer questions  │   │ updates tracker│
- └─────────────┘   └────────────────────────────────────┘   │ Press Submit      │   └────────────────┘
-                                                            └───────────────────┘
+  Setup (once)          Find                        Judge                        You
+ ┌────────────┐   ┌──────────────────┐   ┌───────────────────────────┐   ┌──────────────────┐
+ │ Interview  │   │ Career-site sweep│   │ Verify on employer page   │   │ Answer resume    │
+ │ Resume     │──▶│ (at wake, hourly)│──▶│ Skip duplicates           │──▶│ questions        │
+ │ Old docs   │   │ Daily web search │   │ Score against evidence    │   │ Apply yourself   │
+ └────────────┘   └──────────────────┘   │ Tailor resume and letter  │   │ Say you applied  │
+                                         │ Folder, outreach drafts   │   └──────────────────┘
+                                         └───────────────────────────┘
 ```
+
+1. **Set up once.** Answer the interview and upload your resume. Optionally drop old resumes and reviews into `Evidence/` to build an experience bank, and list the employers you care most about.
+2. **Find.** The sweep is plain code that reads those employers' career sites when your computer wakes, then hourly. It filters on titles, keywords, and location. The daily search also looks beyond your list.
+3. **Score.** Claude reads each description and scores it. Every main requirement needs evidence, and a must-have without it keeps the role below 8.0.
+4. **Prepare.** Roles at or above your threshold get a tailored resume, cover letter, application folder, and outreach drafts.
+5. **Refine.** Claude asks a few questions about the weakest requirements. What you confirm goes into the experience bank and into the resume.
+6. **Apply and track.** You submit. Tell it you did, and it updates the tracker.
+
+A sweep popup means a new posting passed the filter, not that it fits. Fit is decided at step 3. By default only your priority employers pop up before scoring, and any role scored 8.0 or higher pops up after.
+
+### A daily rhythm that works
+
+| When | What runs |
+|---|---|
+| Computer wakes, then hourly | Sweep (no Claude needed) |
+| Morning | "Run my job search": score, tailor, and ask questions |
+| Afternoon | "Score the new finds": scores only, so nothing waits overnight |
+
+The sweep is optional. Turn it on during setup; see [scripts/sweep/README.md](scripts/sweep/README.md). Scheduling on wake is automated for Windows only.
 
 ## What is automatic and what needs you
 
@@ -48,17 +68,21 @@ Then say: **"Set up job agent."**
 |---|---|
 | Answering the setup questions | **You** (about 10 minutes, once) |
 | Confirming your resume facts are correct | **You** (once, and whenever your history changes) |
+| Watching your chosen career sites | Sweep (code only) |
 | Finding roles and checking they are still open | Agent |
 | Skipping roles you already saw or applied to | Agent |
 | Scoring fit against your criteria | Agent |
 | Tailoring your resume and checking page count | Agent |
 | Creating the folder, apply link, and saved posting | Agent |
+| Answering resume questions and confirming new experience | **You** |
+| Drafting outreach | Agent |
+| Sending outreach | **You, always** |
 | Reviewing the roles it recommends | **You** |
 | Filling out the employer's application, creating accounts, passwords, screening questions, legal attestations, and clicking Submit | **You, always** |
 | Telling the agent you submitted | **You** ("I applied to Acme") |
 | Marking it Applied in the tracker | Agent, only after you say so |
 | Interview, rejection, and other status updates | You tell it, or the Gmail add-on detects them |
-| Running the search every day | Optional. Can be scheduled, but only runs while Claude Code is open on your computer |
+| Running the search every day | Optional. The sweep runs from your computer's scheduler; scoring and tailoring can be scheduled, but only run while Claude Code is open |
 
 ## Everyday use
 
